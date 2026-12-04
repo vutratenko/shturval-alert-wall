@@ -177,7 +177,7 @@ func (c *Cache) Refresh(ctx context.Context) error {
 				if !exists {
 					continue
 				}
-				scope, level := tenantScope(tenant, c.BackendNamespace)
+				scopes, level := tenantScopes(tenant, c.BackendNamespace)
 				if level == "" {
 					continue
 				}
@@ -188,9 +188,12 @@ func (c *Cache) Refresh(ctx context.Context) error {
 						continue
 					}
 					actions, _, _ := unstructured.NestedStringSlice(permission.Object, "spec", "granted_platform_permissions")
-					g := grant{scope: scope, read: allowsListingPods(permission), silence: slices.Contains(actions, "alerts-silence")}
-					if g.read || g.silence {
-						target[subject] = append(target[subject], g)
+					read, silence := allowsListingPods(permission), slices.Contains(actions, "alerts-silence")
+					if !read && !silence {
+						continue
+					}
+					for _, scope := range scopes {
+						target[subject] = append(target[subject], grant{scope: scope, read: read, silence: silence})
 					}
 				}
 			}
@@ -250,10 +253,10 @@ func allowsListingPods(permission unstructured.Unstructured) bool {
 	return false
 }
 
-func tenantScope(o unstructured.Unstructured, backend string) (Scope, string) {
+func tenantScopes(o unstructured.Unstructured, backend string) ([]Scope, string) {
 	objects, _, err := unstructured.NestedMap(o.Object, "spec", "objects")
 	if err != nil {
-		return Scope{}, ""
+		return nil, ""
 	}
 	values := func(key string) []string {
 		s, _, _ := unstructured.NestedStringSlice(objects, key)
@@ -263,16 +266,20 @@ func tenantScope(o unstructured.Unstructured, backend string) (Scope, string) {
 	if o.GetNamespace() == backend && o.GetName() == "platform" &&
 		slices.Equal(p, []string{"*"}) && slices.Equal(c, []string{"*"}) &&
 		(len(objects) == 2 || (len(objects) == 3 && slices.Equal(n, []string{"*"}))) {
-		return Scope{}, "platform"
+		return []Scope{{}}, "platform"
 	}
 	if len(c) != 1 || c[0] == "" || c[0] == "*" || c[0] == "unknown" || o.GetNamespace() != c[0] {
-		return Scope{}, ""
+		return nil, ""
 	}
 	if len(objects) == 1 {
-		return Scope{Cluster: c[0]}, "clusters"
+		return []Scope{{Cluster: c[0]}}, "clusters"
 	}
-	if len(objects) == 2 && len(n) == 1 && n[0] != "" && n[0] != "*" {
-		return Scope{Cluster: c[0], Namespace: n[0]}, "namespaces"
+	if len(objects) != 2 || len(n) == 0 || slices.Contains(n, "") || slices.Contains(n, "*") {
+		return nil, ""
 	}
-	return Scope{}, ""
+	scopes := make([]Scope, 0, len(n))
+	for _, namespace := range n {
+		scopes = append(scopes, Scope{Cluster: c[0], Namespace: namespace})
+	}
+	return scopes, "namespaces"
 }

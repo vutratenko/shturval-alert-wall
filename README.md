@@ -89,7 +89,7 @@ The chart installs namespace-scoped, read-only bindings for these objects.
 A Shturval role grants visibility to alerts in its scope when one associated
 Permission grants unrestricted `list` on core `pods` in
 `spec.granted_cluster_rules`. Wildcard rules are supported. Namespace roles
-cover only their namespace in the assigned cluster. Existing `alert-wall-*-get`
+cover only the namespaces listed in their scope in the assigned cluster. Existing `alert-wall-*-get`
 assignments no longer grant visibility.
 
 To allow managing silences, install [the optional silence Permission

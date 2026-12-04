@@ -83,7 +83,7 @@ func TestCacheAssignmentsAndRevocation(t *testing.T) {
 		"granted_cluster_rules": []any{podRule([]any{""}, []any{"pods"}, []any{"list"}, nil)},
 	})
 	tenant := object("Tenant", "east", "arbitrary-scope-name", map[string]any{
-		"objects": map[string]any{"clusters": []any{"east"}, "namespaces": []any{"apps"}},
+		"objects": map[string]any{"clusters": []any{"east"}, "namespaces": []any{"apps", "tools"}},
 	})
 	group := object("GroupRole", "east", "dev-group", map[string]any{
 		"scope": tenant.GetName(), "claim": "dev", "permissions": []any{"read"},
@@ -100,6 +100,7 @@ func TestCacheAssignmentsAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	east := model.Alert{Labels: map[string]string{"cluster": "east", "namespace": "apps"}}
+	tools := model.Alert{Labels: map[string]string{"cluster": "east", "namespace": "tools"}}
 	west := model.Alert{Labels: map[string]string{"cluster": "west", "namespace": "apps"}}
 	for _, tt := range []struct {
 		user   string
@@ -109,7 +110,7 @@ func TestCacheAssignmentsAndRevocation(t *testing.T) {
 		{"alice", nil, true}, {"bob", []string{"dev"}, true}, {"bob", []string{"Dev"}, false},
 	} {
 		a, err := cache.Resolve(tt.user, tt.groups)
-		if err != nil || a.CanRead(east) != tt.want || a.CanRead(west) || a.CanSilence(east) ||
+		if err != nil || a.CanRead(east) != tt.want || a.CanRead(tools) != tt.want || a.CanRead(west) || a.CanSilence(east) ||
 			a.CanRead(model.Alert{Labels: map[string]string{"cluster": "east", "namespace": "private"}}) {
 			t.Fatalf("%+v: %+v, %v", tt, a, err)
 		}

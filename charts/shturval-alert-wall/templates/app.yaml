@@ -86,6 +86,11 @@ metadata:
   namespace: {{ include "alertwall.namespace" . }}
 spec:
   replicas: {{ .Values.replicas }}
+  {{- if .Values.push.persistence.enabled }}
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "alertwall.name" . }}

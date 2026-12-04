@@ -188,7 +188,7 @@ func (c *Cache) Refresh(ctx context.Context) error {
 						continue
 					}
 					actions, _, _ := unstructured.NestedStringSlice(permission.Object, "spec", "granted_platform_permissions")
-					g := grant{scope: scope, read: slices.Contains(actions, "alerts-get"), silence: slices.Contains(actions, "alerts-silence")}
+					g := grant{scope: scope, read: allowsListingPods(permission), silence: slices.Contains(actions, "alerts-silence")}
 					if g.read || g.silence {
 						target[subject] = append(target[subject], g)
 					}
@@ -221,6 +221,33 @@ func liveObjects(objects []unstructured.Unstructured) map[string]unstructured.Un
 func specString(o unstructured.Unstructured, key string) string {
 	value, _, _ := unstructured.NestedString(o.Object, "spec", key)
 	return value
+}
+
+// Use a single unrestricted Kubernetes resource rule to establish namespace-wide read access.
+func allowsListingPods(permission unstructured.Unstructured) bool {
+	rules, _, err := unstructured.NestedSlice(permission.Object, "spec", "granted_cluster_rules")
+	if err != nil {
+		return false
+	}
+	matches := func(rule map[string]any, field, want string) bool {
+		values, _, err := unstructured.NestedStringSlice(rule, field)
+		return err == nil && (slices.Contains(values, want) || slices.Contains(values, "*"))
+	}
+	for _, entry := range rules {
+		rule, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		names, _, namesErr := unstructured.NestedStringSlice(rule, "resourceNames")
+		urls, _, urlsErr := unstructured.NestedStringSlice(rule, "nonResourceURLs")
+		if namesErr != nil || len(names) != 0 || urlsErr != nil || len(urls) != 0 {
+			continue
+		}
+		if matches(rule, "apiGroups", "") && matches(rule, "resources", "pods") && matches(rule, "verbs", "list") {
+			return true
+		}
+	}
+	return false
 }
 
 func tenantScope(o unstructured.Unstructured, backend string) (Scope, string) {

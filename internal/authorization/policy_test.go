@@ -38,10 +38,49 @@ func object(kind, namespace, name string, spec map[string]any) *unstructured.Uns
 	}}
 }
 
+func podRule(groups, resources, verbs []any, names any) map[string]any {
+	rule := map[string]any{"apiGroups": groups, "resources": resources, "verbs": verbs}
+	if names != nil {
+		rule["resourceNames"] = names
+	}
+	return rule
+}
+
+func TestPermissionAllowsListingPods(t *testing.T) {
+	core, pods, list, all := []any{""}, []any{"pods"}, []any{"list"}, []any{"*"}
+	for _, tt := range []struct {
+		name  string
+		rules []any
+		want  bool
+	}{
+		{"ordinary pod reader", []any{podRule(core, pods, list, nil)}, true},
+		{"wildcards", []any{podRule(all, all, all, []any{})}, true},
+		{"wrong group", []any{podRule([]any{"apps"}, pods, list, nil)}, false},
+		{"named pods only", []any{podRule(core, pods, list, []any{"db-0"})}, false},
+		{"invalid names", []any{podRule(core, pods, list, "db-0")}, false},
+		{"get and watch only", []any{podRule(core, pods, []any{"get", "watch"}, nil)}, false},
+		{"pod subresources", []any{podRule(core, []any{"pods/log", "pods/*"}, list, nil)}, false},
+		{"non-resource URLs", []any{map[string]any{"nonResourceURLs": all, "verbs": all}}, false},
+		{"conditions split across rules", []any{podRule(core, pods, []any{"get"}, nil), podRule(core, []any{"services"}, list, nil)}, false},
+		{"legacy alert marker without pod access", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			permission := object("Permission", "backend", "read", map[string]any{
+				"granted_platform_permissions": []any{"alerts-get"},
+				"granted_cluster_rules":        tt.rules,
+			})
+			if got := allowsListingPods(*permission); got != tt.want {
+				t.Fatalf("allowsListingPods = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCacheAssignmentsAndRevocation(t *testing.T) {
 	ctx := context.Background()
 	permission := object("Permission", "backend", "read", map[string]any{
-		"scope_level": "namespaces", "granted_platform_permissions": []any{"alerts-get"},
+		"scope_level":           "namespaces",
+		"granted_cluster_rules": []any{podRule([]any{""}, []any{"pods"}, []any{"list"}, nil)},
 	})
 	tenant := object("Tenant", "east", "arbitrary-scope-name", map[string]any{
 		"objects": map[string]any{"clusters": []any{"east"}, "namespaces": []any{"apps"}},
@@ -70,7 +109,8 @@ func TestCacheAssignmentsAndRevocation(t *testing.T) {
 		{"alice", nil, true}, {"bob", []string{"dev"}, true}, {"bob", []string{"Dev"}, false},
 	} {
 		a, err := cache.Resolve(tt.user, tt.groups)
-		if err != nil || a.CanRead(east) != tt.want || a.CanRead(west) {
+		if err != nil || a.CanRead(east) != tt.want || a.CanRead(west) || a.CanSilence(east) ||
+			a.CanRead(model.Alert{Labels: map[string]string{"cluster": "east", "namespace": "private"}}) {
 			t.Fatalf("%+v: %+v, %v", tt, a, err)
 		}
 	}

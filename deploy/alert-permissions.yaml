@@ -1,15 +1,6 @@
 apiVersion: permissions.shturval.tech/v1beta1
 kind: Permission
 metadata:
-  name: alert-wall-platform-get
-  namespace: shturval-backend
-spec:
-  scope_level: platform
-  granted_platform_permissions: [alerts-get]
----
-apiVersion: permissions.shturval.tech/v1beta1
-kind: Permission
-metadata:
   name: alert-wall-platform-silence
   namespace: shturval-backend
 spec:
@@ -19,29 +10,11 @@ spec:
 apiVersion: permissions.shturval.tech/v1beta1
 kind: Permission
 metadata:
-  name: alert-wall-clusters-get
-  namespace: shturval-backend
-spec:
-  scope_level: clusters
-  granted_platform_permissions: [alerts-get]
----
-apiVersion: permissions.shturval.tech/v1beta1
-kind: Permission
-metadata:
   name: alert-wall-clusters-silence
   namespace: shturval-backend
 spec:
   scope_level: clusters
   granted_platform_permissions: [alerts-silence]
----
-apiVersion: permissions.shturval.tech/v1beta1
-kind: Permission
-metadata:
-  name: alert-wall-namespaces-get
-  namespace: shturval-backend
-spec:
-  scope_level: namespaces
-  granted_platform_permissions: [alerts-get]
 ---
 apiVersion: permissions.shturval.tech/v1beta1
 kind: Permission

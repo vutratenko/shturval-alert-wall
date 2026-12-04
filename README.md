@@ -86,10 +86,15 @@ containing cluster and namespace role assignments under
 `authorization.shturval.scopeNamespaces` (normally the Shturval cluster IDs).
 The chart installs namespace-scoped, read-only bindings for these objects.
 
-Install [the six Alert Wall Permission definitions](deploy/alert-permissions.yaml)
-in the permissions namespace and explicitly assign the matching scope variant
-through Shturval. Each read grant uses `alerts-get`; managing silences also
-requires `alerts-silence`. Existing built-in permissions are unaffected.
+A Shturval role grants visibility to alerts in its scope when one associated
+Permission grants unrestricted `list` on core `pods` in
+`spec.granted_cluster_rules`. Wildcard rules are supported. Namespace roles
+cover only their namespace in the assigned cluster. Existing `alert-wall-*-get`
+assignments no longer grant visibility.
+
+To allow managing silences, install [the optional silence Permission
+definitions](deploy/alert-permissions.yaml) in the permissions namespace and
+assign the matching scope variant through Shturval in addition to pod read access.
 
 Verify that the wall's OIDC client receives the same `sub` and `claims` values
 used by Shturval. Configure the monitoring pipeline to supply authoritative
@@ -108,8 +113,7 @@ Existing devices can re-register push by opening the wall after login.
 Without Helm, set `SHTURVAL_RBAC_ENABLED=true`,
 `SHTURVAL_PERMISSIONS_NAMESPACE=shturval-backend` and
 `SHTURVAL_SCOPE_NAMESPACES=cluster-a,cluster-b`. The base and cluster
-overlay values leave the policy disabled until the grants and labels have
-been verified.
+overlay values allow the policy to be configured independently of OIDC.
 
 For standalone operation without a Kubernetes API, use
 `AUTH_ENABLED=false SHTURVAL_RBAC_ENABLED=false DISCOVERY_ENABLED=false`

@@ -27,7 +27,10 @@ func (r *roleFixture) List(_ context.Context, out client.ObjectList, opts ...cli
 	ns := (&client.ListOptions{}).ApplyOptions(opts).Namespace
 	if ns == "backend" && list.GetKind() == "PermissionList" {
 		list.Items = append(list.Items, fixture("read", ns, map[string]any{
-			"scope_level": "namespaces", "granted_platform_permissions": []any{"alerts-get"},
+			"scope_level": "namespaces",
+			"granted_cluster_rules": []any{map[string]any{
+				"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"get", "list", "watch"},
+			}},
 		}))
 	}
 	if ns != "east" {

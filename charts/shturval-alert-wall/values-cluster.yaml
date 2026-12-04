@@ -24,7 +24,7 @@ push:
     enabled: true
 analysis:
   enabled: true
-  image: ghcr.io/vutratenko/shturval-alert-wall@sha256:60c411cec3471bc86939e04bf324cbfe3e727a71062ff0da8841c334b0f2ade8
+  image: ghcr.io/vutratenko/shturval-alert-wall@sha256:715fef1a5173f7848ea039b3aaf988180ebcb11e707233c3c4654e7993120217
   secretName: shturval-alert-wall-analysis
   modelGateway:
     url: https://openrouter.ai/api/v1

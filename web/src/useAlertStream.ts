@@ -6,9 +6,11 @@ export function useAlertStream() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [events, setEvents] = useState<StreamEvent[]>([]);
   const [live, setLive] = useState(false);
+  const [accessStatus, setAccessStatus] = useState<number | null>(null);
   const esRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
+    let revision: string | undefined;
     const es = new EventSource('/api/stream');
     esRef.current = es;
 
@@ -16,7 +18,12 @@ export function useAlertStream() {
       setLive(true);
       try {
         const next = snapshotFromFrame(JSON.parse(ev.data));
-        if (next) setSnapshot(next);
+        if (next) {
+          if (revision !== next.accessRevision) setEvents([]);
+          revision = next.accessRevision;
+          setAccessStatus(null);
+          setSnapshot(next);
+        }
       } catch {
         /* ignore */
       }
@@ -32,6 +39,14 @@ export function useAlertStream() {
     };
 
     es.addEventListener('snapshot', onSnapshot as EventListener);
+    const clear = (status: number | null) => {
+      revision = undefined;
+      setLive(false);
+      setSnapshot(null);
+      setEvents([]);
+      setAccessStatus(status);
+    };
+    es.addEventListener('access.reset', (ev: MessageEvent) => clear(Number(ev.data)));
     for (const name of [
       'group.opened',
       'group.promoted',
@@ -48,11 +63,14 @@ export function useAlertStream() {
     let loginStarted = false;
     es.onerror = () => {
       setLive(false);
+      if (revision) clear(null);
       if (loginStarted) return;
       void (async () => {
         try {
           const res = await fetch('/api/snapshot', { credentials: 'same-origin' });
+          if (res.status === 403 || res.status === 503) clear(res.status);
           if (res.status === 401 && !loginStarted) {
+            clear(401);
             loginStarted = true;
             es.close();
             const rd = window.location.pathname + window.location.search;
@@ -70,5 +88,5 @@ export function useAlertStream() {
     };
   }, []);
 
-  return { snapshot, events, live };
+  return { snapshot, events, live, accessStatus };
 }

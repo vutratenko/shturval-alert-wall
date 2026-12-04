@@ -21,8 +21,8 @@ export function usePushToggle() {
         const existing = await reg.pushManager.getSubscription();
         if (cancel) return;
         if (existing) {
-          setState('on');
-          await putSubscription(existing);
+          const response = await putSubscription(existing);
+          if (!cancel) setState(response.ok ? 'on' : 'off');
           return;
         }
         setState('off');
@@ -58,19 +58,26 @@ export function usePushToggle() {
     if (!res.ok) return;
     const body = (await res.json()) as { publicKey?: string };
     if (!body.publicKey) return;
-    const sub = await reg.pushManager.subscribe({
+    const options = {
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(body.publicKey),
-    });
-    await putSubscription(sub);
-    setState('on');
+    };
+    const sub = await reg.pushManager.subscribe(options);
+    const registered = await putSubscription(sub);
+    if (registered.status === 404 && await sub.unsubscribe()) {
+      // An existing browser endpoint can belong to a previous wall account.
+      const replacement = await reg.pushManager.subscribe(options);
+      setState((await putSubscription(replacement)).ok ? 'on' : 'off');
+    } else {
+      setState(registered.ok ? 'on' : 'off');
+    }
   }, [state]);
 
   return { state, toggle };
 }
 
 async function putSubscription(sub: PushSubscription) {
-  await fetch('/api/push/subscription', {
+  return fetch('/api/push/subscription', {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },

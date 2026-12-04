@@ -95,6 +95,22 @@ func promQuote(value string) string {
 // QueryContext loads the first and last sample of each fixed query. An empty query list
 // does not call VictoriaMetrics.
 func QueryContext(ctx context.Context, selectURL string, client *http.Client, alert model.Alert, now time.Time) (Context, error) {
+	return queryContext(ctx, selectURL, client, alert, now)
+}
+
+func QueryScopedContext(ctx context.Context, selectURL string, client *http.Client, alert model.Alert, now time.Time, includeNode bool) (Context, error) {
+	if cluster := alert.Labels["cluster"]; cluster == "" || cluster == "unknown" {
+		return Context{Available: false}, nil
+	}
+	alert.Labels = copyStringMap(alert.Labels)
+	alert.Namespace = alert.Labels["namespace"]
+	if !includeNode {
+		delete(alert.Labels, "node")
+	}
+	return queryContext(ctx, selectURL, client, alert, now)
+}
+
+func queryContext(ctx context.Context, selectURL string, client *http.Client, alert model.Alert, now time.Time) (Context, error) {
 	queries := ContextQueries(alert)
 	if len(queries) == 0 {
 		return Context{Available: true}, nil

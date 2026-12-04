@@ -1,0 +1,37 @@
+{{- with .Values.authorization.shturval }}
+{{- if .enabled }}
+{{- $backend := required "authorization.shturval.permissionsNamespace is required" .permissionsNamespace }}
+{{- $name := printf "%s-%s-authz" (include "alertwall.name" $) (include "alertwall.namespace" $) | trunc 63 | trimSuffix "-" }}
+{{- range $ns := (prepend .scopeNamespaces $backend | uniq) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+rules:
+  - apiGroups: ["permissions.shturval.tech"]
+    resources: ["tenants", "scopes", "userroles", "grouproles"]
+    verbs: ["list"]
+  {{- if eq $ns $backend }}
+  - apiGroups: ["permissions.shturval.tech"]
+    resources: ["permissions"]
+    verbs: ["list"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "alertwall.name" $ }}
+    namespace: {{ include "alertwall.namespace" $ }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+---
+{{- end }}
+{{- end }}
+{{- end }}

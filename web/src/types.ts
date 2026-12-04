@@ -3,6 +3,7 @@ export type Mood = 'calm' | 'worried' | 'panic';
 export type Bucket = 'critical' | 'warning' | 'info';
 
 export type Alert = {
+  canSilence?: boolean;
   fingerprint: string;
   alertname: string;
   severity: Bucket;
@@ -56,6 +57,7 @@ export type ClusterSummary = {
 };
 
 export type Snapshot = {
+  accessRevision?: string;
   generatedAt: string;
   mood: Mood;
   silence?: boolean;

@@ -15,10 +15,11 @@ type Duration = (typeof durations)[number]['id'];
 type Props = {
   cluster: ClusterSummary | null;
   silenceEnabled: boolean;
+  scoped?: boolean;
   onClose: () => void;
 };
 
-export function ClusterAlertBoard({ cluster, silenceEnabled, onClose }: Props) {
+export function ClusterAlertBoard({ cluster, silenceEnabled, scoped, onClose }: Props) {
   const [filter, setFilter] = useState<Filter>('all');
   const [draftFp, setDraftFp] = useState<string | null>(null);
   const [duration, setDuration] = useState<Duration>('1h');
@@ -116,7 +117,7 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, onClose }: Props) {
   }
 
   function silenceControl(alert: Alert) {
-    if (!silenceEnabled) return null;
+    if (!silenceEnabled || (scoped && !alert.canSilence)) return null;
     return (
       <SilenceDraft
         alert={alert}
@@ -185,7 +186,7 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, onClose }: Props) {
                       </p>
                     ))}
                   </div>
-                  {silenceEnabled ? (
+                  {silenceEnabled && (!scoped || card.alert.silences.length > 0) ? (
                     <Unsilence
                       alert={card.alert}
                       open={confirmFp === card.alert.fingerprint}

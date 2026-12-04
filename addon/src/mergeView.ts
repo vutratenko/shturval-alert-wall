@@ -14,8 +14,9 @@ export function mergeView(
   if (result.status === 'ok' && result.snapshot) {
     return { status: 'ok', snapshot: result.snapshot };
   }
-  if (result.status === 'needs-login') {
-    return { status: 'needs-login', snapshot: null };
+  if (result.status === 'needs-login' || result.status === 'forbidden' || result.status === 'unavailable') {
+    return { status: result.status, snapshot: null };
   }
+  if (latest?.snapshot?.accessRevision || prior?.snapshot?.accessRevision) return { status: 'unavailable', snapshot: null };
   return liveView(latest) ?? liveView(prior) ?? { status: 'offline', snapshot: null };
 }

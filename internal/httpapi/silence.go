@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -12,6 +13,10 @@ import (
 )
 
 func (s *Server) createSilence(w http.ResponseWriter, r *http.Request) {
+	a, _, allowed := s.requireAccess(w, r)
+	if !allowed {
+		return
+	}
 	if !s.Silence {
 		http.NotFound(w, r)
 		return
@@ -36,11 +41,15 @@ func (s *Server) createSilence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	alert, found := findAlert(s.Hub.Snapshot(), sourceName, fingerprint)
-	if !found {
+	if !found || (s.Policy != nil && !a.CanSilence(alert)) {
 		http.NotFound(w, r)
 		return
 	}
 	matchers := model.MatchersFromLabels(alert.Labels)
+	if s.Policy != nil && !a.CanExpire(matchers) {
+		http.NotFound(w, r)
+		return
+	}
 	if len(matchers) == 0 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -66,6 +75,10 @@ func (s *Server) createSilence(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) expireSilence(w http.ResponseWriter, r *http.Request) {
+	a, _, allowed := s.requireAccess(w, r)
+	if !allowed {
+		return
+	}
 	if !s.Silence {
 		http.NotFound(w, r)
 		return
@@ -80,6 +93,32 @@ func (s *Server) expireSilence(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		http.NotFound(w, r)
 		return
+	}
+	if s.Policy != nil {
+		if !silenceVisible(s.Projector.Snapshot(s.Hub.Snapshot(), a), sourceName, id) {
+			http.NotFound(w, r)
+			return
+		}
+		reader, ok := silencer.(interface {
+			SilenceMatchers(context.Context, string) ([]model.Matcher, error)
+		})
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		matchers, err := reader.SilenceMatchers(r.Context(), id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		a, _, allowed = s.requireAccess(w, r)
+		if !allowed {
+			return
+		}
+		if !a.CanExpire(matchers) {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	if err := silencer.ExpireSilence(r.Context(), id); err != nil {
 		http.Error(w, "alertmanager error", http.StatusBadGateway)

@@ -32,6 +32,7 @@ export type ClusterSummary = {
 };
 
 export type Snapshot = {
+  accessRevision?: string;
   generatedAt: string;
   mood: Mood;
   clusters: ClusterSummary[];
@@ -51,7 +52,7 @@ export type Settings = {
   activeId: string | null;
 };
 
-export type InstallStatus = 'ok' | 'needs-login' | 'offline';
+export type InstallStatus = 'ok' | 'needs-login' | 'forbidden' | 'unavailable' | 'offline';
 
 export type InstallView = {
   status: InstallStatus;

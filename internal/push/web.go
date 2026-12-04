@@ -28,7 +28,7 @@ func (s *WebSender) Send(ctx context.Context, sub Subscription, payload []byte) 
 		Subscriber:      subject,
 		VAPIDPublicKey:  s.PublicKey,
 		VAPIDPrivateKey: s.PrivateKey,
-		TTL:             3600,
+		TTL:             ttl(sub),
 		Topic:           "shturval-alerts",
 		Urgency:         webpush.UrgencyHigh,
 		HTTPClient:      s.Client,
@@ -45,4 +45,11 @@ func (s *WebSender) Send(ctx context.Context, sub Subscription, payload []byte) 
 		return fmt.Errorf("push status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func ttl(sub Subscription) int {
+	if sub.SessionID != "" {
+		return 0
+	}
+	return 3600
 }

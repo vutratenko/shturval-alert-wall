@@ -15,6 +15,7 @@ const (
 )
 
 type Alert struct {
+	CanSilence   bool              `json:"canSilence,omitempty"`
 	Fingerprint  string            `json:"fingerprint"`
 	Alertname    string            `json:"alertname"`
 	Severity     Bucket            `json:"severity"`
@@ -96,10 +97,11 @@ const (
 )
 
 type Snapshot struct {
-	GeneratedAt time.Time        `json:"generatedAt"`
-	Mood        Mood             `json:"mood"`
-	Silence     bool             `json:"silence"`
-	Clusters    []ClusterSummary `json:"clusters"`
+	AccessRevision string           `json:"accessRevision,omitempty"`
+	GeneratedAt    time.Time        `json:"generatedAt"`
+	Mood           Mood             `json:"mood"`
+	Silence        bool             `json:"silence"`
+	Clusters       []ClusterSummary `json:"clusters"`
 }
 
 // MatchersFromLabels builds equality matchers for every non-empty label.

@@ -65,6 +65,7 @@ async function pollOnce(): Promise<void> {
     const result = interpretPoll(install, remembered[install.id] ?? null, outcome);
     results.set(install.id, result);
     if (result.remembered) remembered[install.id] = result.remembered;
+    else delete remembered[install.id];
     if (result.status !== 'ok') continue;
     for (const notice of result.notices) {
       await rememberNotice(notice.tag, wallUrl(install.baseUrl));

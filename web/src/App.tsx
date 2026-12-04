@@ -28,7 +28,7 @@ function useWallScale(ref: React.RefObject<HTMLDivElement | null>) {
 export function App() {
   const stageRef = useRef<HTMLDivElement>(null);
   useWallScale(stageRef);
-  const { snapshot, events, live } = useAlertStream();
+  const { snapshot, events, live, accessStatus } = useAlertStream();
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const foxMood = snapshot?.mood ?? 'calm';
   const selected = snapshot?.clusters.find((cluster) => cluster.name === selectedName) ?? null;
@@ -54,7 +54,7 @@ export function App() {
           <div className={`wall-live${live ? '' : ' offline'}`}>
             <PushToggle />
             <span className="dot" />
-            <span className="mono">{live ? 'live' : 'offline'}</span>
+            <span className="mono">{accessStatus === 403 ? 'нет доступа' : accessStatus === 503 ? 'проверка доступа недоступна' : live ? 'live' : 'offline'}</span>
             <span className="mono">{timeLabel}</span>
           </div>
         </header>
@@ -64,8 +64,10 @@ export function App() {
           <EventFeed events={events} />
         </main>
         <ClusterAlertBoard
+          key={snapshot?.accessRevision}
           cluster={selected}
           silenceEnabled={snapshot?.silence === true}
+          scoped={!!snapshot?.accessRevision}
           onClose={() => setSelectedName(null)}
         />
       </div>

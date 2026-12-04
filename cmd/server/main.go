@@ -14,11 +14,13 @@ import (
 
 	"github.com/vutratenko/shturval-alert-wall/internal/aggregate"
 	"github.com/vutratenko/shturval-alert-wall/internal/auth"
+	"github.com/vutratenko/shturval-alert-wall/internal/authorization"
 	"github.com/vutratenko/shturval-alert-wall/internal/config"
 	"github.com/vutratenko/shturval-alert-wall/internal/discovery"
 	"github.com/vutratenko/shturval-alert-wall/internal/fake"
 	"github.com/vutratenko/shturval-alert-wall/internal/httpapi"
 	"github.com/vutratenko/shturval-alert-wall/internal/metrics"
+	"github.com/vutratenko/shturval-alert-wall/internal/model"
 	"github.com/vutratenko/shturval-alert-wall/internal/push"
 	"github.com/vutratenko/shturval-alert-wall/internal/source"
 	"k8s.io/client-go/rest"
@@ -31,6 +33,14 @@ var content embed.FS
 
 func main() {
 	cfg := config.Load()
+	if raw := os.Getenv("SHTURVAL_RBAC_ENABLED"); raw != "" && raw != "true" && raw != "false" {
+		slog.Error("SHTURVAL_RBAC_ENABLED must be true or false")
+		os.Exit(1)
+	}
+	if cfg.ShturvalRBAC && !cfg.Auth.Enabled {
+		slog.Error("SHTURVAL_RBAC_ENABLED requires AUTH_ENABLED")
+		os.Exit(1)
+	}
 	var addr string
 	flag.StringVar(&addr, "http-bind-address", cfg.HTTPBind, "HTTP listen address")
 	flag.Parse()
@@ -60,8 +70,6 @@ func main() {
 			Subject:    cfg.PushSubject,
 		}).Send,
 	}
-	handler := http.Handler(api.Handler())
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -81,11 +89,14 @@ func main() {
 				slog.Warn("k8s client", "err", err)
 			} else {
 				k8s = c
-				refresh.Discoverer.Client = k8s
+				if cfg.DiscoveryEnabled {
+					refresh.Discoverer.Client = k8s
+				}
 			}
 		}
 	}
 
+	var authSvc *auth.Service
 	if cfg.Auth.Enabled {
 		if k8s == nil {
 			slog.Error("AUTH_ENABLED requires kubernetes client")
@@ -95,13 +106,24 @@ func main() {
 			slog.Error("AUTH_REDIRECT_URL required when auth enabled")
 			os.Exit(1)
 		}
-		authSvc, err := auth.Bootstrap(ctx, k8s, cfg.Auth.Namespace, cfg.Auth.OIDCClientName, cfg.Auth.RedirectURL, cfg.Auth.SessionTTL, cfg.Auth.CookieSecret)
+		authSvc, err = auth.Bootstrap(ctx, k8s, cfg.Auth.Namespace, cfg.Auth.OIDCClientName, cfg.Auth.RedirectURL, cfg.Auth.SessionTTL, cfg.Auth.CookieSecret)
 		if err != nil {
 			slog.Error("oidc bootstrap", "err", err)
 			os.Exit(1)
 		}
-		handler = authSvc.Wrap(api.Handler())
 		slog.Info("oidc auth enabled", "client", cfg.Auth.OIDCClientName)
+	}
+	if cfg.ShturvalRBAC {
+		authSvc.EnableServerSessions()
+		policy := &authorization.Cache{Reader: k8s, BackendNamespace: cfg.PermissionsNamespace, ScopeNamespaces: cfg.ScopeNamespaces}
+		projector := authorization.Projector{Thresholds: cfg.Mood, GroupWindow: cfg.GroupWindow}
+		api.Policy, api.Identity, api.Projector = policy, authSvc.Identity, projector
+		dispatcher.Policy, dispatcher.Identity, dispatcher.Projector = policy, authSvc.Identity, projector
+		go refreshPolicy(ctx, policy)
+	}
+	handler := api.Handler()
+	if authSvc != nil {
+		handler = authSvc.Wrap(handler)
 	}
 
 	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
@@ -120,7 +142,39 @@ func main() {
 	_ = srv.Shutdown(shutdown)
 }
 
+func refreshPolicy(ctx context.Context, policy *authorization.Cache) {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		refresh, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := policy.Refresh(refresh)
+		cancel()
+		if err != nil {
+			slog.Warn("Shturval policy refresh failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 func runPoller(ctx context.Context, cfg config.Config, refresh *discovery.Refreshing, hub *httpapi.Hub, alerts *push.Dispatcher, fakeSrc *fake.FileSource) {
+	var scopedPush chan [2]model.Snapshot
+	if cfg.ShturvalRBAC {
+		scopedPush = make(chan [2]model.Snapshot, 1)
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case pair := <-scopedPush:
+					alerts.NotifyScoped(ctx, pair[0], pair[1])
+				}
+			}
+		}()
+	}
 	_ = refreshSources(ctx, cfg, refresh)
 	if cfg.DiscoveryEnabled {
 		go func() {
@@ -138,13 +192,13 @@ func runPoller(ctx context.Context, cfg config.Config, refresh *discovery.Refres
 	}
 	t := time.NewTicker(cfg.PollInterval)
 	defer t.Stop()
-	pollOnce(ctx, cfg, refresh, hub, alerts, fakeSrc)
+	pollOnce(ctx, cfg, refresh, hub, alerts, fakeSrc, scopedPush)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pollOnce(ctx, cfg, refresh, hub, alerts, fakeSrc)
+			pollOnce(ctx, cfg, refresh, hub, alerts, fakeSrc, scopedPush)
 		}
 	}
 }
@@ -156,7 +210,7 @@ func refreshSources(ctx context.Context, cfg config.Config, refresh *discovery.R
 	return refresh.Refresh(ctx)
 }
 
-func pollOnce(ctx context.Context, cfg config.Config, refresh *discovery.Refreshing, hub *httpapi.Hub, alerts *push.Dispatcher, fakeSrc *fake.FileSource) {
+func pollOnce(ctx context.Context, cfg config.Config, refresh *discovery.Refreshing, hub *httpapi.Hub, alerts *push.Dispatcher, fakeSrc *fake.FileSource, scopedPush chan [2]model.Snapshot) {
 	start := time.Now()
 	sources := buildSources(cfg, refresh, fakeSrc)
 	if len(sources) == 0 {
@@ -173,8 +227,15 @@ func pollOnce(ctx context.Context, cfg config.Config, refresh *discovery.Refresh
 	}
 	snap := aggregate.Build(fetches, time.Now().UTC(), cfg.Mood, cfg.GroupWindow, cfg.RunbookBaseURL)
 	snap.Silence = cfg.SilenceAllowed()
+	prev := hub.Snapshot()
 	events := hub.Update(snap)
-	if alerts != nil {
+	if scopedPush != nil {
+		select {
+		case scopedPush <- [2]model.Snapshot{prev, snap}:
+		default:
+			slog.Warn("scoped push queue full")
+		}
+	} else if alerts != nil {
 		go alerts.Notify(ctx, events)
 	}
 	metrics.PollDuration.Observe(time.Since(start).Seconds())

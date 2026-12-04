@@ -1,13 +1,13 @@
 import { diffSnapshots, noticesFor, type Notice } from './diff';
 import { parseSnapshot } from './snapshot';
-import type { Installation, Snapshot } from './types';
+import type { Installation, InstallStatus, Snapshot } from './types';
 
 export type FetchOutcome =
   | { error: true }
   | { status: number; body: unknown; redirected?: boolean };
 
 export type PollResult = {
-  status: 'ok' | 'needs-login' | 'offline';
+  status: InstallStatus;
   snapshot: Snapshot | null;
   notices: Notice[];
   remembered: Snapshot | null;
@@ -15,20 +15,27 @@ export type PollResult = {
 
 export function interpretPoll(install: Installation, prev: Snapshot | null, response: FetchOutcome): PollResult {
   if ('error' in response) {
-    return { status: 'offline', snapshot: prev, notices: [], remembered: prev };
+    return prev?.accessRevision
+      ? { status: 'unavailable', snapshot: null, notices: [], remembered: null }
+      : { status: 'offline', snapshot: prev, notices: [], remembered: prev };
   }
-  if (response.redirected || response.status === 401 || response.status === 403 || (response.status >= 300 && response.status < 400)) {
-    return { status: 'needs-login', snapshot: null, notices: [], remembered: prev };
+  if (response.redirected || response.status === 401 || (response.status >= 300 && response.status < 400)) {
+    return { status: 'needs-login', snapshot: null, notices: [], remembered: null };
+  }
+  if (response.status === 403 || response.status === 503 || (prev?.accessRevision && response.status !== 200)) {
+    return { status: response.status === 403 ? 'forbidden' : 'unavailable', snapshot: null, notices: [], remembered: null };
   }
   if (response.status !== 200) {
     return { status: 'offline', snapshot: prev, notices: [], remembered: prev };
   }
   const snapshot = parseSnapshot(response.body);
-  if (!snapshot) return { status: 'offline', snapshot: prev, notices: [], remembered: prev };
+  if (!snapshot) return prev?.accessRevision
+    ? { status: 'unavailable', snapshot: null, notices: [], remembered: null }
+    : { status: 'offline', snapshot: prev, notices: [], remembered: prev };
   return {
     status: 'ok',
     snapshot,
-    notices: noticesFor(install, diffSnapshots(prev, snapshot)),
+    notices: prev?.accessRevision !== snapshot.accessRevision ? [] : noticesFor(install, diffSnapshots(prev, snapshot)),
     remembered: snapshot,
   };
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/vutratenko/shturval-alert-wall/internal/auth"
+	"github.com/vutratenko/shturval-alert-wall/internal/authorization"
 	"github.com/vutratenko/shturval-alert-wall/internal/push"
 	"github.com/vutratenko/shturval-alert-wall/internal/source"
 )
@@ -22,6 +23,9 @@ func init() {
 }
 
 type Server struct {
+	Policy         *authorization.Cache
+	Identity       func(string) (string, []string, bool)
+	Projector      authorization.Projector
 	Hub            *Hub
 	Static         fs.FS
 	Push           *push.Store
@@ -45,7 +49,12 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/push/vapid", s.pushVapid)
 	m.HandleFunc("PUT /api/push/subscription", s.putSubscription)
 	m.HandleFunc("DELETE /api/push/subscription", s.deleteSubscription)
-	m.Handle("GET /metrics", promhttp.Handler())
+	if s.Policy == nil {
+		m.Handle("GET /metrics", promhttp.Handler())
+	} else {
+		m.HandleFunc("GET /metrics", http.NotFound)
+		m.HandleFunc("GET /api/readyz", s.ready)
+	}
 	if s.Static != nil {
 		m.Handle("GET /wall", spa(s.Static))
 		m.Handle("GET /wall/", spa(s.Static))
@@ -54,11 +63,24 @@ func (s *Server) Handler() http.Handler {
 	return m
 }
 
-func (s *Server) snapshot(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, 200, s.Hub.Snapshot())
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+	snap := s.Hub.Snapshot()
+	if s.Policy != nil {
+		a, revision, ok := s.requireAccess(w, r)
+		if !ok {
+			return
+		}
+		snap = s.Projector.Snapshot(snap, a)
+		snap.AccessRevision = revision
+	}
+	writeJSON(w, 200, snap)
 }
 
 func (s *Server) alertContext(w http.ResponseWriter, r *http.Request) {
+	a, _, allowed := s.requireAccess(w, r)
+	if !allowed {
+		return
+	}
 	sourceName := strings.TrimSpace(r.URL.Query().Get("source"))
 	fingerprint := strings.TrimSpace(r.URL.Query().Get("fingerprint"))
 	if sourceName == "" || fingerprint == "" {
@@ -66,7 +88,7 @@ func (s *Server) alertContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	alert, ok := findAlert(s.Hub.Snapshot(), sourceName, fingerprint)
-	if !ok {
+	if !ok || (s.Policy != nil && !a.CanRead(alert)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -80,7 +102,13 @@ func (s *Server) alertContext(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	got, err := source.QueryContext(ctx, s.SelectURL, s.HTTPClient, alert, time.Now())
+	var got source.Context
+	var err error
+	if s.Policy != nil {
+		got, err = source.QueryScopedContext(ctx, s.SelectURL, s.HTTPClient, alert, time.Now(), a.CanReadCluster(alert.Labels["cluster"]))
+	} else {
+		got, err = source.QueryContext(ctx, s.SelectURL, s.HTTPClient, alert, time.Now())
+	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, source.Context{Available: true, Error: "метрики недоступны"})
 		return
@@ -89,6 +117,10 @@ func (s *Server) alertContext(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	if s.Policy != nil {
+		s.scopedStream(w, r)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -150,6 +182,9 @@ func cacheControl(path string) string {
 }
 
 func (s *Server) pushVapid(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.requireAccess(w, r); !ok {
+		return
+	}
 	if s.Push == nil {
 		http.NotFound(w, r)
 		return
@@ -158,6 +193,9 @@ func (s *Server) pushVapid(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putSubscription(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.requireAccess(w, r); !ok {
+		return
+	}
 	if s.Push == nil {
 		http.NotFound(w, r)
 		return
@@ -167,7 +205,18 @@ func (s *Server) putSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub.Sub = auth.Subject(r.Context())
-	if err := s.Push.Save(sub); err != nil {
+	var err error
+	if s.Policy != nil {
+		sub.SessionID = auth.SessionID(r.Context())
+		err = s.Push.SaveOwned(sub)
+	} else {
+		err = s.Push.Save(sub)
+	}
+	if err != nil {
+		if errors.Is(err, push.ErrOwner) {
+			http.NotFound(w, r)
+			return
+		}
 		if errors.Is(err, push.ErrInvalid) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
@@ -187,7 +236,17 @@ func (s *Server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.Push.Delete(sub.Endpoint); err != nil {
+	var err error
+	if s.Policy != nil {
+		err = s.Push.DeleteOwned(sub.Endpoint, auth.Subject(r.Context()))
+	} else {
+		err = s.Push.Delete(sub.Endpoint)
+	}
+	if err != nil {
+		if errors.Is(err, push.ErrOwner) {
+			http.NotFound(w, r)
+			return
+		}
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
 	}

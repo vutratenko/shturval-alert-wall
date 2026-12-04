@@ -125,9 +125,10 @@ async function watch(install: Installation): Promise<void> {
   stream = controller;
   const cached = views[install.id];
   if (cached?.status === 'needs-login') setStatus('нужен вход', true);
+  else if (cached?.status === 'forbidden') setStatus('нет доступа');
   else if (cached?.status === 'ok') setStatus('live');
   else setStatus('offline');
-  renderSnapshot(cached?.snapshot ?? null);
+  renderSnapshot(cached?.snapshot?.accessRevision ? null : cached?.snapshot ?? null);
   try {
     const response = await fetch(`${install.baseUrl}/api/stream`, {
       credentials: 'include',
@@ -139,7 +140,6 @@ async function watch(install: Installation): Promise<void> {
       response.type === 'opaqueredirect' ||
       response.status === 0 ||
       response.status === 401 ||
-      response.status === 403 ||
       (response.status >= 300 && response.status < 400)
     ) {
       setStatus('нужен вход', true);
@@ -147,23 +147,41 @@ async function watch(install: Installation): Promise<void> {
       return;
     }
     if (!response.ok) {
-      setStatus('offline');
+      setStatus(response.status === 403 ? 'нет доступа' : 'offline');
+      renderSnapshot(null);
       return;
     }
     setStatus('live');
+    let reset = false;
+    let scoped = false;
     await consumeSSE(response, (event) => {
+      if (stream !== controller) return;
+      if (event.event === 'access.reset') {
+        reset = true;
+        const status = Number(event.data);
+        setStatus(status === 401 ? 'нужен вход' : status === 403 ? 'нет доступа' : 'offline', status === 401);
+        renderSnapshot(null);
+        return;
+      }
       if (event.event !== 'snapshot' || stream !== controller) return;
       try {
         const snapshot = parseSnapshot(JSON.parse(event.data));
-        if (snapshot) void showLive(install, snapshot);
+        if (snapshot) {
+          scoped = !!snapshot.accessRevision;
+          void showLive(install, snapshot);
+        }
       } catch {
         /* ignore a broken frame */
       }
     });
-    if (stream === controller) setStatus('offline');
+    if (stream === controller && !reset) {
+      setStatus('offline');
+      if (scoped) renderSnapshot(null);
+    }
   } catch (error) {
     if ((error as Error).name === 'AbortError' || stream !== controller) return;
     setStatus('offline');
+    renderSnapshot(null);
   }
 }
 

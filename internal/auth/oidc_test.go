@@ -79,7 +79,14 @@ func TestOIDCFlow_LoginCallbackAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	svc.EnableServerSessions()
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subject, groups, ok := svc.Identity(SessionID(r.Context()))
+		if !ok || subject != "user-1" || len(groups) != 1 || groups[0] != "team-a" {
+			t.Errorf("unexpected identity: %q, %v, %v", subject, groups, ok)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	h := svc.Wrap(inner)
 
 	loginRR := httptest.NewRecorder()
@@ -127,6 +134,12 @@ func TestOIDCFlow_LoginCallbackAccess(t *testing.T) {
 	h.ServeHTTP(snapRR, snapReq)
 	if snapRR.Code != http.StatusOK {
 		t.Fatalf("snapshot after auth: %d", snapRR.Code)
+	}
+	logout := httptest.NewRequest(http.MethodGet, "/oauth2/logout", nil)
+	logout.AddCookie(sess)
+	h.ServeHTTP(httptest.NewRecorder(), logout)
+	if _, _, valid := svc.Identity(sess.Value); valid {
+		t.Fatal("session survived logout")
 	}
 }
 
@@ -272,7 +285,7 @@ func rsaJWKS(pub *rsa.PublicKey, kid string) map[string]any {
 
 func signTestIDToken(key *rsa.PrivateKey, issuer, aud, sub, email string) string {
 	claims := jwt.MapClaims{
-		"iss": issuer, "aud": aud, "sub": sub, "email": email,
+		"iss": issuer, "aud": aud, "sub": sub, "email": email, "claims": []string{"team-a"},
 		"exp": time.Now().Add(time.Hour).Unix(),
 		"iat": time.Now().Unix(),
 	}

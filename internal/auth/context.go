@@ -16,6 +16,11 @@ func Subject(ctx context.Context) string {
 	return p.Sub
 }
 
+func SessionID(ctx context.Context) string {
+	p, _ := ctx.Value(sessionKey{}).(sessionPayload)
+	return p.ID
+}
+
 // CreatedBy prefers the session email, then the subject, then a wall identity.
 func CreatedBy(ctx context.Context) string {
 	p, _ := ctx.Value(sessionKey{}).(sessionPayload)

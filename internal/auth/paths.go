@@ -4,7 +4,7 @@ import "strings"
 
 func isPublicPath(path string) bool {
 	switch path {
-	case "/api/healthz", "/metrics":
+	case "/api/healthz", "/api/readyz", "/metrics":
 		return true
 	}
 	if strings.HasPrefix(path, "/oauth2/") {

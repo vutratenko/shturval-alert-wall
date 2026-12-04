@@ -1,3 +1,11 @@
+{{- if .Values.authorization.shturval.enabled }}
+  {{- if not .Values.auth.enabled }}
+    {{- fail "authorization.shturval.enabled requires auth.enabled" }}
+  {{- end }}
+  {{- if ne (int .Values.replicas) 1 }}
+    {{- fail "Shturval authorization requires one replica for server-side sessions" }}
+  {{- end }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -135,6 +143,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- if .Values.authorization.shturval.enabled }}
+            - name: SHTURVAL_RBAC_ENABLED
+              value: "true"
+            - name: SHTURVAL_PERMISSIONS_NAMESPACE
+              value: {{ .Values.authorization.shturval.permissionsNamespace | quote }}
+            - name: SHTURVAL_SCOPE_NAMESPACES
+              value: {{ join "," .Values.authorization.shturval.scopeNamespaces | quote }}
+            {{- end }}
             {{- if .Values.auth.enabled }}
             - name: AUTH_ENABLED
               value: "true"
@@ -162,7 +178,7 @@ spec:
           {{- end }}
           readinessProbe:
             httpGet:
-              path: /api/healthz
+              path: {{ ternary "/api/readyz" "/api/healthz" .Values.authorization.shturval.enabled }}
               port: http
             initialDelaySeconds: 2
           livenessProbe:

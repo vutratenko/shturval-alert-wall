@@ -161,6 +161,21 @@ func (a *Alertmanager) ExpireSilence(ctx context.Context, id string) error {
 	return err
 }
 
+func (a *Alertmanager) SilenceMatchers(ctx context.Context, id string) ([]model.Matcher, error) {
+	var raw amSilence
+	body, err := a.get(ctx, "/api/v2/silence/"+url.PathEscape(id), "")
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, err
+	}
+	if raw.ID != id {
+		return nil, fmt.Errorf("alertmanager %s: unexpected silence ID", a.ClusterName)
+	}
+	return raw.Matchers, nil
+}
+
 func (a *Alertmanager) listSilences(ctx context.Context) ([]amSilence, error) {
 	body, err := a.get(ctx, "/api/v2/silences", "")
 	if err != nil {

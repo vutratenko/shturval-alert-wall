@@ -13,9 +13,11 @@ import (
 const sessionCookieName = "alertwall_session"
 
 type sessionPayload struct {
-	Sub   string    `json:"sub"`
-	Email string    `json:"email,omitempty"`
-	Exp   time.Time `json:"exp"`
+	Sub    string    `json:"sub"`
+	Email  string    `json:"email,omitempty"`
+	Exp    time.Time `json:"exp"`
+	Groups []string  `json:"-"`
+	ID     string    `json:"-"`
 }
 
 func signSession(secret []byte, p sessionPayload) (string, error) {

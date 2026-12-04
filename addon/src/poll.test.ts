@@ -44,12 +44,24 @@ describe('interpretPoll', () => {
     ]) {
       const result = interpretPoll(install, prev, response);
       expect(result.notices).toEqual([]);
-      expect(result.remembered).toBe(prev);
+      expect(result.remembered).toBe('error' in response ? prev : null);
     }
     expect(interpretPoll(install, prev, { status: 401, body: null }).status).toBe('needs-login');
     expect(interpretPoll(install, prev, { status: 302, body: null }).status).toBe('needs-login');
     expect(interpretPoll(install, prev, { error: true }).status).toBe('offline');
     expect(interpretPoll(install, prev, { status: 200, body: { no: 'snapshot' } }).status).toBe('offline');
+  });
+
+  it('clears revoked data and resets the notification baseline on a new scope', () => {
+    const prev = { ...snap('1'), accessRevision: 'old' };
+    for (const [status, expected] of [[403, 'forbidden'], [503, 'unavailable']] as const) {
+      expect(interpretPoll(install, prev, { status, body: null })).toEqual({
+        status: expected, snapshot: null, notices: [], remembered: null,
+      });
+    }
+    const body = { ...snap('2'), accessRevision: 'new' };
+    expect(interpretPoll(install, prev, { status: 200, body }).notices).toEqual([]);
+    expect(interpretPoll(install, { ...prev, accessRevision: 'new' }, { status: 200, body }).notices).toHaveLength(1);
   });
 });
 

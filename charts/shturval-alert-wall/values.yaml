@@ -29,6 +29,11 @@ auth:
   oidcClientName: shturval-alert-wall-oidc
   sessionTtl: 24h
   cookieSecret: ""
+authorization:
+  shturval:
+    enabled: false
+    permissionsNamespace: shturval-backend
+    scopeNamespaces: []
 sources:
   mode: alertmanager
   static: []

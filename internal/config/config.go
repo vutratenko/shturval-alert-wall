@@ -21,37 +21,42 @@ type AuthConfig struct {
 }
 
 type Config struct {
-	HTTPBind         string
-	PollInterval     time.Duration
-	GroupWindow      time.Duration
-	SourceMode       string
-	VMSelectURL      string
-	RunbookBaseURL   string
-	FakeAlertsPath   string
-	StaticSources    []discovery.StaticEndpoint
-	Mood             mood.Thresholds
-	DiscoveryEvery   time.Duration
-	PollTimeout      time.Duration
-	DiscoveryEnabled bool
-	Auth             AuthConfig
-	PushStorePath    string
-	PushSubject      string
-	SilenceEnabled   bool
+	ShturvalRBAC         bool
+	PermissionsNamespace string
+	ScopeNamespaces      []string
+	HTTPBind             string
+	PollInterval         time.Duration
+	GroupWindow          time.Duration
+	SourceMode           string
+	VMSelectURL          string
+	RunbookBaseURL       string
+	FakeAlertsPath       string
+	StaticSources        []discovery.StaticEndpoint
+	Mood                 mood.Thresholds
+	DiscoveryEvery       time.Duration
+	PollTimeout          time.Duration
+	DiscoveryEnabled     bool
+	Auth                 AuthConfig
+	PushStorePath        string
+	PushSubject          string
+	SilenceEnabled       bool
 }
 
 func Load() Config {
 	cfg := Config{
-		HTTPBind:         env("HTTP_BIND_ADDRESS", ":8080"),
-		PollInterval:     durationEnv("POLL_INTERVAL", time.Second),
-		GroupWindow:      durationEnv("GROUP_WINDOW", 15*time.Minute),
-		SourceMode:       strings.ToLower(env("SOURCE_MODE", "alertmanager")),
-		VMSelectURL:      env("VMSELECT_URL", ""),
-		RunbookBaseURL:   env("RUNBOOK_BASE_URL", ""),
-		FakeAlertsPath:   env("FAKE_ALERTS_PATH", ""),
-		DiscoveryEvery:   durationEnv("DISCOVERY_INTERVAL", 60*time.Second),
-		PollTimeout:      durationEnv("POLL_TIMEOUT", 5*time.Second),
-		DiscoveryEnabled: env("DISCOVERY_ENABLED", "true") == "true",
-		Mood:             mood.DefaultThresholds(),
+		ShturvalRBAC:         env("SHTURVAL_RBAC_ENABLED", "false") == "true",
+		PermissionsNamespace: env("SHTURVAL_PERMISSIONS_NAMESPACE", "shturval-backend"),
+		HTTPBind:             env("HTTP_BIND_ADDRESS", ":8080"),
+		PollInterval:         durationEnv("POLL_INTERVAL", time.Second),
+		GroupWindow:          durationEnv("GROUP_WINDOW", 15*time.Minute),
+		SourceMode:           strings.ToLower(env("SOURCE_MODE", "alertmanager")),
+		VMSelectURL:          env("VMSELECT_URL", ""),
+		RunbookBaseURL:       env("RUNBOOK_BASE_URL", ""),
+		FakeAlertsPath:       env("FAKE_ALERTS_PATH", ""),
+		DiscoveryEvery:       durationEnv("DISCOVERY_INTERVAL", 60*time.Second),
+		PollTimeout:          durationEnv("POLL_TIMEOUT", 5*time.Second),
+		DiscoveryEnabled:     env("DISCOVERY_ENABLED", "true") == "true",
+		Mood:                 mood.DefaultThresholds(),
 		Auth: AuthConfig{
 			Enabled:        env("AUTH_ENABLED", "false") == "true",
 			RedirectURL:    env("AUTH_REDIRECT_URL", ""),
@@ -62,6 +67,11 @@ func Load() Config {
 		PushStorePath:  env("PUSH_STORE_PATH", ""),
 		PushSubject:    env("PUSH_SUBJECT", "mailto:alerts@sion2k.ru"),
 		SilenceEnabled: env("SILENCE_ENABLED", "false") == "true",
+	}
+	for _, ns := range strings.Split(os.Getenv("SHTURVAL_SCOPE_NAMESPACES"), ",") {
+		if ns = strings.TrimSpace(ns); ns != "" {
+			cfg.ScopeNamespaces = append(cfg.ScopeNamespaces, ns)
+		}
 	}
 	if b64 := env("AUTH_COOKIE_SECRET", ""); b64 != "" {
 		if b, err := base64.StdEncoding.DecodeString(b64); err == nil {

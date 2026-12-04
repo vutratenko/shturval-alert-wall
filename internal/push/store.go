@@ -13,6 +13,7 @@ import (
 )
 
 var ErrInvalid = errors.New("invalid push subscription")
+var ErrOwner = errors.New("push subscription belongs to another user")
 
 type Keys struct {
 	P256dh string `json:"p256dh"`
@@ -20,9 +21,10 @@ type Keys struct {
 }
 
 type Subscription struct {
-	Endpoint string `json:"endpoint"`
-	Keys     Keys   `json:"keys"`
-	Sub      string `json:"sub,omitempty"`
+	Endpoint  string `json:"endpoint"`
+	Keys      Keys   `json:"keys"`
+	Sub       string `json:"sub,omitempty"`
+	SessionID string `json:"-"`
 }
 
 type diskState struct {
@@ -61,19 +63,49 @@ func (s *Store) PublicKey() string  { return s.public }
 func (s *Store) PrivateKey() string { return s.private }
 
 func (s *Store) Save(sub Subscription) error {
+	return s.save(sub, false)
+}
+
+func (s *Store) SaveOwned(sub Subscription) error {
+	if sub.Sub == "" || sub.SessionID == "" {
+		return ErrInvalid
+	}
+	return s.save(sub, true)
+}
+
+func (s *Store) save(sub Subscription, owned bool) error {
 	sub.Endpoint = strings.TrimSpace(sub.Endpoint)
 	if sub.Endpoint == "" || sub.Keys.Auth == "" || sub.Keys.P256dh == "" {
 		return ErrInvalid
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old, ok := s.subs[sub.Endpoint]; owned && ok && old.Sub != "" && old.Sub != sub.Sub {
+		return ErrOwner
+	}
 	s.subs[sub.Endpoint] = sub
 	return s.writeLocked()
 }
 
 func (s *Store) Delete(endpoint string) error {
+	return s.delete(endpoint, "", false, nil)
+}
+
+func (s *Store) DeleteOwned(endpoint, owner string) error {
+	return s.delete(endpoint, owner, true, nil)
+}
+
+func (s *Store) delete(endpoint, owner string, owned bool, expected *Subscription) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old, ok := s.subs[endpoint]; ok {
+		if owned && (owner == "" || owner != old.Sub) {
+			return ErrOwner
+		}
+		if expected != nil && old != *expected {
+			return nil
+		}
+	}
 	delete(s.subs, endpoint)
 	return s.writeLocked()
 }

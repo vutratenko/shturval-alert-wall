@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -31,6 +32,27 @@ type Service struct {
 	secret     []byte
 	ttl        time.Duration
 	httpClient *http.Client
+	mu         sync.Mutex
+	sessions   map[string]sessionPayload
+}
+
+// EnableServerSessions is called before serving requests in authorization mode.
+func (s *Service) EnableServerSessions() { s.sessions = make(map[string]sessionPayload) }
+
+func (s *Service) Identity(id string) (string, []string, bool) {
+	p, ok := s.lookup(id)
+	return p.Sub, p.Groups, ok
+}
+
+func (s *Service) lookup(id string) (sessionPayload, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.sessions[id]
+	if ok && !time.Now().Before(p.Exp) {
+		delete(s.sessions, id)
+		return sessionPayload{}, false
+	}
+	return p, ok
 }
 
 func NewService(ctx context.Context, cfg StaticConfig) (*Service, error) {
@@ -81,6 +103,9 @@ func (s *Service) Wrap(next http.Handler) http.Handler {
 
 func (s *Service) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.sessions != nil && isAPIPath(r.URL.Path) {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
@@ -98,7 +123,7 @@ func (s *Service) middleware(next http.Handler) http.Handler {
 			http.Redirect(w, r, "/oauth2/login?rd="+url.QueryEscape(rd), http.StatusFound)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess.Sub, sess.Email)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
 	})
 }
 
@@ -166,14 +191,44 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var claims struct {
-		Email string `json:"email"`
+		Email  string   `json:"email"`
+		Groups []string `json:"claims"`
 	}
-	_ = idTok.Claims(&claims)
-	sess, err := signSession(s.secret, sessionPayload{
+	if err := idTok.Claims(&claims); err != nil && s.sessions != nil {
+		http.Error(w, "invalid identity claims", http.StatusUnauthorized)
+		return
+	}
+	payload := sessionPayload{
 		Sub:   idTok.Subject,
 		Email: claims.Email,
 		Exp:   time.Now().Add(s.ttl),
-	})
+	}
+	var sess string
+	if s.sessions == nil {
+		sess, err = signSession(s.secret, payload)
+	} else {
+		if payload.Sub == "" {
+			http.Error(w, "missing subject", http.StatusUnauthorized)
+			return
+		}
+		payload.Exp = minTime(payload.Exp, idTok.Expiry)
+		payload.Groups = claims.Groups
+		sess, err = randToken()
+		if err == nil {
+			payload.ID = sess
+			s.mu.Lock()
+			for id, prior := range s.sessions {
+				if !time.Now().Before(prior.Exp) {
+					delete(s.sessions, id)
+				}
+			}
+			if prior, e := r.Cookie(sessionCookieName); e == nil {
+				delete(s.sessions, prior.Value)
+			}
+			s.sessions[sess] = payload
+			s.mu.Unlock()
+		}
+	}
 	if err != nil {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
@@ -182,7 +237,7 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		Name:     sessionCookieName,
 		Value:    sess,
 		Path:     "/",
-		MaxAge:   int(s.ttl.Seconds()),
+		MaxAge:   max(1, int(time.Until(payload.Exp).Seconds())),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   r.TLS != nil || isHTTPS(r),
@@ -237,6 +292,13 @@ func clearPKCECookie(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.sessions != nil {
+		if c, err := r.Cookie(sessionCookieName); err == nil {
+			s.mu.Lock()
+			delete(s.sessions, c.Value)
+			s.mu.Unlock()
+		}
+	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1})
 	http.Redirect(w, r, "/wall", http.StatusFound)
 }
@@ -246,7 +308,20 @@ func (s *Service) sessionFromRequest(r *http.Request) (sessionPayload, error) {
 	if err != nil {
 		return sessionPayload{}, err
 	}
+	if s.sessions != nil {
+		if p, ok := s.lookup(c.Value); ok {
+			return p, nil
+		}
+		return sessionPayload{}, http.ErrNoCookie
+	}
 	return parseSession(s.secret, c.Value)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func randToken() (string, error) {

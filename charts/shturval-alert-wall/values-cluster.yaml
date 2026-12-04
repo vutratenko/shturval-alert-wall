@@ -1,6 +1,6 @@
 # Cluster overlay (Argo CD). image.tag is bumped by CI on push to main.
 image:
-  tag: sha-ce2fa93
+  tag: sha-3488390
 sources:
   mode: alertmanager
   discoveryEnabled: "true"

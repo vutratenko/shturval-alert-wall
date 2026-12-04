@@ -194,18 +194,16 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, analysisEnabled, sc
           <FilterChip active={filter === 'silence'} onClick={() => setFilter('silence')}>
             silence {silencedCount}
           </FilterChip>
+          {analysisEnabled && selected.length > 0 && (
+            <button type="button" className="chip" disabled={!cluster.reachable}
+              onClick={() => setAnalysis([...selected])}>Разобрать стек ({selected.length})</button>
+          )}
         </div>
-        {analysisEnabled && selected.length > 0 && (
-          <button type="button" className="btn-quiet" disabled={!cluster.reachable}
-            onClick={() => setAnalysis([...selected])}>Разобрать стек ({selected.length})</button>
-        )}
-        {analysisEnabled && analysis && (
-          <AlertAnalysis key={source} source={source} alerts={analysis} onClose={() => setAnalysis(null)} />
-        )}
-        {cards.length === 0 ? (
-          <p style={{ color: 'var(--muted)', fontSize: 18 }}>Нет алертов в этой группе</p>
-        ) : (
-          <div className="alert-grid">
+        <div className="alert-grid">
+          {analysisEnabled && analysis && (
+            <AlertAnalysis key={source} source={source} alerts={analysis} onClose={() => setAnalysis(null)} />
+          )}
+          {cards.length === 0 && <p className="board-empty">Нет алертов в этой группе</p>}
             {cards.map((card) =>
               card.kind === 'silenced' ? (
                 <article key={card.alert.fingerprint} className={`alert-card silenced sev-${card.alert.severity}`}>
@@ -252,8 +250,7 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, analysisEnabled, sc
                 </article>
               ),
             )}
-          </div>
-        )}
+        </div>
       </div>
     </div>
   );

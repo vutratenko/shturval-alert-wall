@@ -401,7 +401,8 @@ button {
 .board-inner {
   height: 100%;
   display: grid;
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   min-height: 0;
 }
@@ -464,12 +465,16 @@ button {
   gap: 18px;
   align-content: start;
   padding-right: 8px;
+  overscroll-behavior: contain;
 }
 
 .alert-card {
   border-radius: 20px;
   padding: 22px 24px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 10px;
   align-content: start;
   background: var(--glass-noise), var(--glass-fill);
@@ -559,6 +564,36 @@ button {
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.06);
   color: var(--muted);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.alert-analysis,
+.board-empty {
+  grid-column: 1 / -1;
+}
+.board-empty {
+  color: var(--muted);
+}
+.alert-analysis .analysis-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.alert-analysis :is(h3, h4, p, ul, ol) {
+  margin: 0;
+}
+.alert-analysis :is(ul, ol) {
+  padding-inline-start: 1.4em;
+}
+.alert-analysis li + li {
+  margin-top: 0.35em;
+}
+.alert-analysis details summary {
+  color: var(--muted);
+  cursor: pointer;
 }
 .alert-card .links {
   display: flex;
@@ -825,30 +860,22 @@ button {
   }
   .board-overlay {
     position: fixed;
-    overflow-x: hidden;
-    overflow-y: auto;
+    overflow: hidden;
     overscroll-behavior: contain;
     padding:
       max(12px, env(safe-area-inset-top))
       max(12px, env(safe-area-inset-right))
       max(20px, env(safe-area-inset-bottom))
       max(12px, env(safe-area-inset-left));
-    background: rgba(0, 0, 0, 0.96);
+    background: #101010;
   }
   .board-inner {
-    height: auto;
-    min-height: 100%;
-    grid-template-rows: auto auto auto;
     gap: 14px;
   }
   .board-top {
-    position: sticky;
-    top: -1px;
-    z-index: 2;
     align-items: center;
     gap: 12px;
     padding: 4px 0 10px;
-    background: rgba(0, 0, 0, 0.96);
   }
   .board-top h2 {
     overflow-wrap: anywhere;
@@ -877,7 +904,6 @@ button {
   .alert-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
-    overflow: visible;
     padding: 0 0 max(4px, env(safe-area-inset-bottom));
   }
   .alert-card {

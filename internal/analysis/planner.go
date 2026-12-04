@@ -29,6 +29,7 @@ type Report struct {
 	Summary          string    `json:"summary"`
 	Findings         []Finding `json:"findings"`
 	Limitations      []string  `json:"limitations"`
+	NextChecks       []string  `json:"nextChecks,omitempty"`
 	RecommendRestart bool      `json:"recommendRestart"`
 }
 
@@ -77,7 +78,7 @@ func (p Planner) Analyze(ctx context.Context, evidence []Evidence) (Report, erro
 		return report, errors.New("invalid planner response")
 	}
 	if dec.Decode(new(any)) != io.EOF || strings.TrimSpace(report.Summary) == "" ||
-		len(report.Summary) > 4000 || len(report.Findings) > 20 || len(report.Limitations) > 10 {
+		len(report.Summary) > 4000 || len(report.Findings) > 20 || len(report.Limitations) > 10 || len(report.NextChecks) > 5 {
 		return report, errors.New("invalid planner report")
 	}
 	ids := make(map[string]bool, len(evidence))
@@ -95,6 +96,11 @@ func (p Planner) Analyze(ctx context.Context, evidence []Evidence) (Report, erro
 	for _, item := range report.Limitations {
 		if len(item) > 1000 {
 			return report, errors.New("invalid limitation")
+		}
+	}
+	for _, item := range report.NextChecks {
+		if strings.TrimSpace(item) == "" || len(item) > 1000 {
+			return report, errors.New("invalid next check")
 		}
 	}
 	if len(report.Findings) == 0 {

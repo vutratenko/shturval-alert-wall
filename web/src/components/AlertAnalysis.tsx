@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Alert } from '../types';
 
 type Evidence = { id: string; title: string; detail: string };
@@ -14,6 +14,7 @@ type Result = {
     summary: string;
     findings: { evidenceId: string; text: string }[] | null;
     limitations: string[] | null;
+    nextChecks?: string[];
   };
 };
 
@@ -26,7 +27,10 @@ export function AlertAnalysis({ source, alerts, onClose }: {
   const [error, setError] = useState('');
   const [approving, setApproving] = useState(false);
   const [approvalError, setApprovalError] = useState('');
+  const panel = useRef<HTMLElement>(null);
   useEffect(() => {
+    panel.current?.focus({ preventScroll: true });
+    panel.current?.scrollIntoView?.({ block: 'start' });
     setResult(undefined);
     setError('');
     const controller = new AbortController();
@@ -129,20 +133,39 @@ export function AlertAnalysis({ source, alerts, onClose }: {
   };
   const alertText: Record<string, string> = { firing: 'Алерт ещё горит', resolved: 'Алерт исчез', unknown: 'Состояние алерта неизвестно' };
   return (
-    <section className="alert-card" aria-label="Разбор алертов">
-      <button type="button" className="btn-quiet" onClick={onClose}>Закрыть разбор</button>
-      <h3>Разбор алертов ({alerts.length})</h3>
+    <section ref={panel} tabIndex={-1} className="alert-card alert-analysis" aria-label="Разбор алертов">
+      <header className="analysis-heading">
+        <h3>{alerts.length === 1 ? alerts[0].alertname : `Разбор алертов (${alerts.length})`}</h3>
+        <button type="button" className="btn-quiet" onClick={onClose}>Закрыть разбор</button>
+      </header>
       {error ? <p role="alert">{error}</p> : !result || result.status === 'analyzing' ? (
         <p role="status">Собираем контекст и анализируем…</p>
       ) : result.report ? (
         <>
           <p>{result.report.summary}</p>
-          <ul>{result.report.findings?.map((finding, i) => {
-            const evidence = result.evidence?.find((item) => item.id === finding.evidenceId);
-            return <li key={i}>{finding.text}{evidence && <small> · {evidence.title} · {evidence.detail}</small>}</li>;
-          })}</ul>
+          {result.report.findings?.length ? (
+            <ul>{result.report.findings.map((finding, i) => {
+              const index = result.evidence?.findIndex((item) => item.id === finding.evidenceId) ?? -1;
+              return <li key={i}>{finding.text}{index >= 0 && <small> [{index + 1}]</small>}</li>;
+            })}</ul>
+          ) : null}
+          {result.report.nextChecks?.length ? (
+            <div>
+              <h4>Что проверить</h4>
+              <ol>{result.report.nextChecks.map((item, i) => <li key={i}>{item}</li>)}</ol>
+            </div>
+          ) : null}
           {result.report.limitations?.length ? (
-            <ul>{result.report.limitations.map((item, i) => <li key={i}>{item}</li>)}</ul>
+            <details>
+              <summary>Ограничения</summary>
+              <ul>{result.report.limitations.map((item, i) => <li key={i}>{item}</li>)}</ul>
+            </details>
+          ) : null}
+          {result.evidence?.length ? (
+            <details>
+              <summary>Источники ({result.evidence.length})</summary>
+              <ol>{result.evidence.map((item) => <li key={item.id}>{item.title} · {item.detail}</li>)}</ol>
+            </details>
           ) : null}
           {result.plan && (
             <div className="silence-confirm">

@@ -153,7 +153,7 @@ func (s *Server) runAnalysis(r analysis.Record, alerts []model.Alert, access aut
 	for i, alert := range alerts {
 		r.Evidence = append(r.Evidence, analysis.Evidence{ID: fmt.Sprintf("alert-%d", i+1), Kind: "alert",
 			Title:  bounded(alert.Alertname, 128),
-			Detail: fmt.Sprintf("severity=%s, startsAt=%s", alert.Severity, alert.StartsAt.UTC().Format(time.RFC3339))})
+			Detail: incidentEvidence(alert)})
 	}
 	if s.SelectURL != "" {
 		for i, alert := range alerts {
@@ -162,19 +162,22 @@ func (s *Server) runAnalysis(r analysis.Record, alerts []model.Alert, access aut
 				break
 			}
 			includeNode := access.CanReadCluster(alert.Labels["cluster"])
-			if includeNode && alert.Labels["node"] != "" {
-				r.Scopes = append(r.Scopes, authorization.Scope{Cluster: alert.Labels["cluster"]})
-			}
 			queryCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 			data, err := source.QueryScopedContext(queryCtx, s.SelectURL, s.HTTPClient, alert, time.Now(), includeNode)
 			stop()
-			if err != nil || len(data.Samples) == 0 {
-				limitations = append(limitations, fmt.Sprintf("Метрики для алерта %d недоступны.", i+1))
-				continue
+			if err != nil {
+				limitations = append(limitations, "Часть запросов к источнику метрик завершилась ошибкой.")
 			}
 			for j, sample := range data.Samples {
+				if includeNode && (sample.Name == "нода Ready" || alert.Alertname == "ChallengerProdTlsExpiringSoon") {
+					r.Scopes = append(r.Scopes, authorization.Scope{Cluster: alert.Labels["cluster"]})
+				}
+				detail := sample.After
+				if sample.Before != "" && sample.Before != sample.After {
+					detail = sample.Before + " → " + sample.After
+				}
 				r.Evidence = append(r.Evidence, analysis.Evidence{ID: fmt.Sprintf("metric-%d-%d", i+1, j+1),
-					Kind: "metric", Title: sample.Name, Detail: sample.Before + " → " + sample.After})
+					Kind: "metric", Title: fmt.Sprintf("%s · алерт %d", sample.Name, i+1), Detail: detail})
 			}
 		}
 	} else {
@@ -187,16 +190,20 @@ func (s *Server) runAnalysis(r analysis.Record, alerts []model.Alert, access aut
 		if plan != nil {
 			r.Evidence = append(r.Evidence, analysis.Evidence{ID: "deployment-1", Kind: "deployment",
 				Title: "Deployment", Detail: "Разрешённая цель в пилотном namespace проходит предварительные проверки rollout."})
-		} else {
-			limitations = append(limitations, "Состояние Deployment не проверено.")
 		}
 		if report, err := a.planner.Analyze(ctx, r.Evidence); err == nil {
-			report.Limitations = append(report.Limitations, limitations...)
+			for _, item := range limitations {
+				if !slices.Contains(report.Limitations, item) {
+					report.Limitations = append(report.Limitations, item)
+				}
+			}
 			r.Report, r.Status = &report, "ready"
 			if plan != nil && report.RecommendRestart {
 				plan.ExpiresAt = time.Now().UTC().Add(10 * time.Minute)
 				r.Plan = plan
 			}
+		} else if report := incidentFallback(alerts, r.Evidence); report != nil {
+			r.Report, r.Status = report, "ready"
 		}
 	}
 	if r.Status != "ready" {
@@ -207,6 +214,56 @@ func (s *Server) runAnalysis(r analysis.Record, alerts []model.Alert, access aut
 	if err := a.store.Complete(saveCtx, r); err != nil {
 		slog.Error("store analysis result", "id", r.ID, "err", err)
 	}
+}
+
+func incidentFallback(alerts []model.Alert, evidence []analysis.Evidence) *analysis.Report {
+	report := &analysis.Report{Limitations: []string{"Модель не вернула пригодный ответ. Показаны наблюдения мониторинга."}}
+	var summaries []string
+	for i, alert := range alerts {
+		target := bounded(source.IncidentTarget(alert), 192)
+		if target == "" {
+			continue
+		}
+		switch alert.Alertname {
+		case "KubeHpaMaxedOut":
+			summaries = append(summaries, "Правило сообщило, что HPA "+target+" достиг лимита реплик.")
+			report.NextChecks = append(report.NextChecks, "Сверить метрики, по которым масштабируется HPA, задержки и ошибки сервиса за тот же период.")
+		case "ChallengerProdTlsExpiringSoon":
+			summaries = append(summaries, "Правило сообщило о скором истечении TLS-сертификата для "+target+".")
+			report.NextChecks = append(report.NextChecks, "Проверить состояние продления сертификата и сверить срок, который видит HTTPS-проба.")
+		default:
+			continue
+		}
+		prefix := fmt.Sprintf("metric-%d-", i+1)
+		for _, item := range evidence {
+			if item.Kind == "metric" && strings.HasPrefix(item.ID, prefix) {
+				report.Findings = append(report.Findings, analysis.Finding{EvidenceID: item.ID, Text: item.Title + ": " + item.Detail})
+			}
+		}
+		if len(summaries) == 2 {
+			break
+		}
+	}
+	if len(summaries) == 0 {
+		return nil
+	}
+	report.Summary = strings.Join(summaries, " ")
+	return report
+}
+
+// Only send structured target identity and known rule semantics to the model.
+func incidentEvidence(alert model.Alert) string {
+	detail := fmt.Sprintf("severity=%s, startsAt=%s", alert.Severity, alert.StartsAt.UTC().Format(time.RFC3339))
+	if target := source.IncidentTarget(alert); target != "" {
+		detail += "; объект: " + bounded(target, 192)
+	}
+	switch alert.Alertname {
+	case "KubeHpaMaxedOut":
+		detail += "; правило наблюдало HPA на верхнем пределе реплик не менее 15 минут"
+	case "ChallengerProdTlsExpiringSoon":
+		detail += "; правило сообщило, что до истечения сертификата менее 14 дней"
+	}
+	return detail
 }
 
 func bounded(s string, n int) string {

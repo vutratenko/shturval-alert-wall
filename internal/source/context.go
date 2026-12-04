@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -34,13 +35,50 @@ type Context struct {
 }
 
 type namedQuery struct {
-	Name  string
-	Query string
+	Name      string
+	Query     string
+	Recent    bool
+	Timestamp bool
+}
+
+// IncidentTarget exposes only the identity needed to interpret supported alerts.
+func IncidentTarget(alert model.Alert) string {
+	switch alert.Alertname {
+	case "KubeHpaMaxedOut":
+		ns, name := alert.Labels["namespace"], alert.Labels["horizontalpodautoscaler"]
+		if ns != "" && name != "" {
+			return ns + "/" + name
+		}
+	case "ChallengerProdTlsExpiringSoon":
+		u, err := url.Parse(alert.Labels["instance"])
+		if err == nil && u.Scheme == "https" && u.User == nil {
+			return u.Hostname()
+		}
+	}
+	return ""
 }
 
 // ContextQueries returns the fixed metric queries for an alert. Label values are quoted.
 // A cluster matcher is added only when the alert itself carries a cluster label.
 func ContextQueries(alert model.Alert) []namedQuery {
+	switch alert.Alertname {
+	case "KubeHpaMaxedOut":
+		if IncidentTarget(alert) == "" || alert.Labels["cluster"] == "" {
+			return nil
+		}
+		match := selector(alert, "namespace", alert.Labels["namespace"], "horizontalpodautoscaler", alert.Labels["horizontalpodautoscaler"])
+		return []namedQuery{
+			{Name: "Реплики HPA, текущие", Query: "max(kube_horizontalpodautoscaler_status_current_replicas{" + match + "})", Recent: true},
+			{Name: "Реплики HPA, желаемые", Query: "max(kube_horizontalpodautoscaler_status_desired_replicas{" + match + "})", Recent: true},
+			{Name: "Реплики HPA, лимит", Query: "max(kube_horizontalpodautoscaler_spec_max_replicas{" + match + "})", Recent: true},
+		}
+	case "ChallengerProdTlsExpiringSoon":
+		if IncidentTarget(alert) == "" || alert.Labels["cluster"] == "" || alert.Labels["job"] != "challenger-prod-endpoints" {
+			return nil
+		}
+		match := selector(alert, "job", "challenger-prod-endpoints", "instance", alert.Labels["instance"])
+		return []namedQuery{{Name: "Срок действия TLS-сертификата (UTC)", Query: "min(probe_ssl_earliest_cert_expiry{" + match + "} > 0)", Recent: true, Timestamp: true}}
+	}
 	var out []namedQuery
 	node := strings.TrimSpace(alert.Labels["node"])
 	if node != "" {
@@ -106,6 +144,9 @@ func QueryScopedContext(ctx context.Context, selectURL string, client *http.Clie
 	alert.Namespace = alert.Labels["namespace"]
 	if !includeNode {
 		delete(alert.Labels, "node")
+		if alert.Alertname == "ChallengerProdTlsExpiringSoon" {
+			return Context{Available: false}, nil
+		}
 	}
 	return queryContext(ctx, selectURL, client, alert, now)
 }
@@ -118,23 +159,32 @@ func queryContext(ctx context.Context, selectURL string, client *http.Client, al
 	if client == nil {
 		client = http.DefaultClient
 	}
-	start, end := contextWindow(alert.StartsAt, now)
 	samples := make([]ContextSample, 0, len(queries))
+	var queryErr error
 	for _, query := range queries {
+		start, end := contextWindow(alert.StartsAt, now)
+		if query.Recent {
+			start, end = now.Add(-contextBefore), now
+		}
 		points, err := queryRange(ctx, client, selectURL, query.Query, start, end)
 		if err != nil {
-			return Context{}, err
+			queryErr = errors.Join(queryErr, err)
+			continue
 		}
 		if len(points) == 0 {
 			continue
 		}
-		sample := ContextSample{Name: query.Name, After: formatSample(points[len(points)-1])}
+		format := formatSample
+		if query.Timestamp {
+			format = func(value float64) string { return time.Unix(int64(value), 0).UTC().Format(time.RFC3339) }
+		}
+		sample := ContextSample{Name: query.Name, After: format(points[len(points)-1])}
 		if len(points) > 1 {
-			sample.Before = formatSample(points[0])
+			sample.Before = format(points[0])
 		}
 		samples = append(samples, sample)
 	}
-	return Context{Available: true, Samples: samples}, nil
+	return Context{Available: true, Samples: samples}, queryErr
 }
 
 func contextWindow(starts, now time.Time) (time.Time, time.Time) {

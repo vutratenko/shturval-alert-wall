@@ -62,6 +62,40 @@ func TestDeploymentTargetRequiresOneTrustedTarget(t *testing.T) {
 	}
 }
 
+func TestIncidentEvidenceUsesSafeTargetAndRuleContext(t *testing.T) {
+	tests := []struct {
+		alert model.Alert
+		want  string
+	}{
+		{model.Alert{Alertname: "KubeHpaMaxedOut", Labels: map[string]string{
+			"namespace": "apps", "horizontalpodautoscaler": "worker", "pod": "scraper",
+		}}, "apps/worker"},
+		{model.Alert{Alertname: "ChallengerProdTlsExpiringSoon", Description: "hidden annotation", Labels: map[string]string{
+			"instance": "https://api.example.test/private?token=hidden",
+		}}, "api.example.test"},
+	}
+	for _, tt := range tests {
+		detail := incidentEvidence(tt.alert)
+		if !strings.Contains(detail, tt.want) || strings.Contains(detail, "hidden") || strings.Contains(detail, "/private") || strings.Contains(detail, "scraper") {
+			t.Errorf("%s unexpectedly returned %q", tt.alert.Alertname, detail)
+		}
+	}
+}
+
+func TestIncidentFallbackKeepsMetricsAndChecks(t *testing.T) {
+	alerts := []model.Alert{{Alertname: "KubeHpaMaxedOut", Labels: map[string]string{
+		"namespace": "apps", "horizontalpodautoscaler": "worker",
+	}}}
+	report := incidentFallback(alerts, []analysis.Evidence{
+		{ID: "alert-1", Kind: "alert", Title: "KubeHpaMaxedOut"},
+		{ID: "metric-1-1", Kind: "metric", Title: "Реплики HPA, лимит", Detail: "1"},
+	})
+	if report == nil || !strings.Contains(report.Summary, "apps/worker") || len(report.Findings) != 1 ||
+		report.Findings[0].EvidenceID != "metric-1-1" || len(report.NextChecks) == 0 || report.RecommendRestart {
+		t.Fatalf("unexpected fallback report: %+v", report)
+	}
+}
+
 func TestApproveAnalysisChecksOriginHashAndCurrentAccess(t *testing.T) {
 	ctx := context.Background()
 	reader := &roleFixture{}

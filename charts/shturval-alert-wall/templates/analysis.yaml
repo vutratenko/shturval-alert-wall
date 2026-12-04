@@ -176,6 +176,11 @@ spec:
         - matchLabels:
             "k8s:io.kubernetes.pod.namespace": kube-system
             "k8s:k8s-app": kube-dns
+        {{- with $gateway.additionalDNSPodSelector }}
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            {{- toYaml . | nindent 12 }}
+        {{- end }}
       toPorts:
         - ports:
             - port: "53"

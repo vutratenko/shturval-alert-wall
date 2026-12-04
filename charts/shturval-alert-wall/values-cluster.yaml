@@ -23,7 +23,8 @@ push:
   persistence:
     enabled: true
 analysis:
-  enabled: false
+  enabled: true
+  image: ghcr.io/vutratenko/shturval-alert-wall@sha256:60c411cec3471bc86939e04bf324cbfe3e727a71062ff0da8841c334b0f2ade8
   secretName: shturval-alert-wall-analysis
   modelGateway:
     url: https://openrouter.ai/api/v1
@@ -32,3 +33,6 @@ analysis:
     tokenSecretKey: openrouter
     fqdn: openrouter.ai
     port: 443
+    additionalDNSPodSelector:
+      k8s:app.kubernetes.io/instance: shturval-caching-dns
+      k8s:app.kubernetes.io/name: shturval-caching-dns

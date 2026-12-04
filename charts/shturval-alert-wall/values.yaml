@@ -54,6 +54,7 @@ analysis:
     tokenSecretName: ""
     tokenSecretKey: model-gateway-token
     fqdn: ""
+    additionalDNSPodSelector: {}
     namespace: ""
     podSelector: {}
     port: 8080

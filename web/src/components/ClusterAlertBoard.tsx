@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { alertChips, boardCards, firingDuration, groupDetail, memberLine, severityLabel, type BoardFilter } from '../alerts';
 import type { Alert, ClusterSummary, Group, SilenceRef, SilencedAlert } from '../types';
+import { AlertAnalysis } from './AlertAnalysis';
 
 type Filter = BoardFilter;
 
@@ -15,11 +16,14 @@ type Duration = (typeof durations)[number]['id'];
 type Props = {
   cluster: ClusterSummary | null;
   silenceEnabled: boolean;
+  analysisEnabled?: boolean;
   scoped?: boolean;
   onClose: () => void;
 };
 
-export function ClusterAlertBoard({ cluster, silenceEnabled, scoped, onClose }: Props) {
+export function ClusterAlertBoard({ cluster, silenceEnabled, analysisEnabled, scoped, onClose }: Props) {
+  const [selected, setSelected] = useState<Alert[]>([]);
+  const [analysis, setAnalysis] = useState<Alert[] | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [draftFp, setDraftFp] = useState<string | null>(null);
   const [duration, setDuration] = useState<Duration>('1h');
@@ -36,6 +40,8 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, scoped, onClose }: 
     setBusy(null);
     setError(null);
     setComment('');
+    setSelected([]);
+    setAnalysis(null);
   }, [cluster?.name]);
 
   useEffect(() => {
@@ -75,6 +81,26 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, scoped, onClose }: 
   const total = counts.critical + counts.warning + counts.info;
   const silencedCount = cluster.silenced?.length ?? 0;
   const source = cluster.source || cluster.name;
+
+  function analysisControls(alert: Alert, group?: Alert[]) {
+    if (!analysisEnabled || !cluster?.reachable) return null;
+    const checked = selected.some((item) => item.fingerprint === alert.fingerprint && item.startsAt === alert.startsAt);
+    return (
+      <div className="row-actions">
+        <button type="button" className="btn-quiet" onClick={() => setAnalysis([alert])}>Разобрать</button>
+        {group && group.length > 1 && group.length <= 20 && (
+          <button type="button" className="btn-quiet" onClick={() => setAnalysis([...group])}>Разобрать группу</button>
+        )}
+        <label>
+          <input type="checkbox" checked={checked} disabled={!checked && selected.length >= 20}
+            onChange={() => setSelected((items) => checked
+              ? items.filter((item) => item.fingerprint !== alert.fingerprint || item.startsAt !== alert.startsAt)
+              : [...items, alert])} />
+          В стек
+        </label>
+      </div>
+    );
+  }
 
   async function silence(alert: Alert) {
     const text = comment.trim();
@@ -169,6 +195,13 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, scoped, onClose }: 
             silence {silencedCount}
           </FilterChip>
         </div>
+        {analysisEnabled && selected.length > 0 && (
+          <button type="button" className="btn-quiet" disabled={!cluster.reachable}
+            onClick={() => setAnalysis([...selected])}>Разобрать стек ({selected.length})</button>
+        )}
+        {analysisEnabled && analysis && (
+          <AlertAnalysis key={source} source={source} alerts={analysis} onClose={() => setAnalysis(null)} />
+        )}
         {cards.length === 0 ? (
           <p style={{ color: 'var(--muted)', fontSize: 18 }}>Нет алертов в этой группе</p>
         ) : (
@@ -177,6 +210,7 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, scoped, onClose }: 
               card.kind === 'silenced' ? (
                 <article key={card.alert.fingerprint} className={`alert-card silenced sev-${card.alert.severity}`}>
                   <CardBody alert={card.alert} />
+                  {analysisControls(card.alert)}
                   <div className="silence-note">
                     {card.alert.silences.map((item) => (
                       <p key={item.id}>
@@ -208,10 +242,12 @@ export function ClusterAlertBoard({ cluster, silenceEnabled, scoped, onClose }: 
                   group={card.group}
                   source={source}
                   silence={silenceEnabled ? silenceControl : null}
+                  analysisControls={analysisControls}
                 />
               ) : (
                 <article key={card.alert.fingerprint} className={`alert-card sev-${card.alert.severity}`}>
                   <CardBody alert={card.alert} />
+                  {analysisControls(card.alert)}
                   {silenceControl(card.alert)}
                 </article>
               ),
@@ -227,10 +263,12 @@ function GroupCard({
   group,
   source,
   silence,
+  analysisControls,
 }: {
   group: Group;
   source: string;
   silence: ((alert: Alert) => React.ReactNode) | null;
+  analysisControls: (alert: Alert, group?: Alert[]) => React.ReactNode;
 }) {
   const detail = groupDetail(group);
   const rest = group.members.filter((member) => member.fingerprint !== group.root.fingerprint);
@@ -239,10 +277,12 @@ function GroupCard({
       <CardBody alert={group.root} />
       {detail ? <p className="group-reason">{detail}</p> : null}
       <GroupContext source={source} alert={group.root} />
+      {analysisControls(group.root, group.members)}
       {silence?.(group.root)}
       {rest.map((member) => (
         <div key={member.fingerprint} className="group-member">
           <span className="group-member-name">{memberLine(member)}</span>
+          {analysisControls(member)}
           {silence?.(member)}
         </div>
       ))}

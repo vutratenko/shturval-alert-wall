@@ -57,6 +57,7 @@ export type ClusterSummary = {
 };
 
 export type Snapshot = {
+  analysis?: boolean;
   accessRevision?: string;
   generatedAt: string;
   mood: Mood;

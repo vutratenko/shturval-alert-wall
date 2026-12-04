@@ -23,6 +23,7 @@ func init() {
 }
 
 type Server struct {
+	Analyses       *Analyses
 	Policy         *authorization.Cache
 	Identity       func(string) (string, []string, bool)
 	Projector      authorization.Projector
@@ -44,6 +45,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/snapshot", s.snapshot)
 	m.HandleFunc("GET /api/stream", s.stream)
 	m.HandleFunc("GET /api/context", s.alertContext)
+	m.HandleFunc("POST /api/analyses", s.startAnalysis)
+	m.HandleFunc("GET /api/analyses/{id}", s.getAnalysis)
+	m.HandleFunc("POST /api/analyses/{id}/approve", s.approveAnalysis)
 	m.HandleFunc("POST /api/silences", s.createSilence)
 	m.HandleFunc("DELETE /api/silences/{id}", s.expireSilence)
 	m.HandleFunc("GET /api/push/vapid", s.pushVapid)
@@ -72,6 +76,7 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 		}
 		snap = s.Projector.Snapshot(snap, a)
 		snap.AccessRevision = revision
+		snap.Analysis = s.Analyses != nil
 	}
 	writeJSON(w, 200, snap)
 }

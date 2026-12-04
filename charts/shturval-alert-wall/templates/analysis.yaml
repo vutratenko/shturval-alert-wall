@@ -1,0 +1,187 @@
+{{- if .Values.analysis.enabled }}
+{{- if not .Values.authorization.shturval.enabled }}
+{{- fail "analysis.enabled requires authorization.shturval.enabled" }}
+{{- end }}
+{{- $wall := include "alertwall.name" . }}
+{{- $name := printf "%s-planner" $wall }}
+{{- $image := required "analysis.image is required" .Values.analysis.image }}
+{{- if not (regexMatch "@sha256:[a-f0-9]{64}$" $image) }}
+{{- fail "analysis.image must be pinned by digest" }}
+{{- end }}
+{{- $namespace := include "alertwall.namespace" . }}
+{{- $secret := required "analysis.secretName is required" .Values.analysis.secretName }}
+{{- $gateway := .Values.analysis.modelGateway }}
+{{- if and (empty $gateway.fqdn) (empty $gateway.podSelector) }}
+{{- fail "analysis.modelGateway.podSelector is required for an in-cluster gateway" }}
+{{- end }}
+{{- if and $gateway.fqdn (not (hasPrefix (printf "https://%s/" $gateway.fqdn) $gateway.url)) }}
+{{- fail "external analysis.modelGateway.url must use HTTPS and match analysis.modelGateway.fqdn" }}
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $wall }}-analysis
+  namespace: {{ $namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.analysis.storageSize | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      {{- if $gateway.fqdn }}
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: planner
+          image: {{ $image | quote }}
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: MODEL_GATEWAY_URL
+              value: {{ required "analysis.modelGateway.url is required" $gateway.url | quote }}
+            - name: MODEL_GATEWAY_MODEL
+              value: {{ required "analysis.modelGateway.model is required" $gateway.model | quote }}
+            - name: MODEL_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $secret $gateway.tokenSecretName | quote }}
+                  key: {{ $gateway.tokenSecretKey | quote }}
+            - name: PLANNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: planner-token
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 512Mi }
+      volumes:
+        - name: scratch
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $wall }}
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    {{- if not $gateway.fqdn }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "analysis.modelGateway.namespace is required" $gateway.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $gateway.podSelector | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ int $gateway.port }} }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    {{- else }}
+    []
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-external
+  namespace: {{ $namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  egress:
+    - toFQDNs:
+        - matchName: {{ $gateway.fqdn | quote }}
+      toPorts:
+        - ports:
+            - port: {{ $gateway.port | toString | quote }}
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchName: {{ $gateway.fqdn | quote }}
+    {{- end }}
+{{- end }}

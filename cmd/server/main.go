@@ -3,16 +3,21 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/vutratenko/shturval-alert-wall/internal/aggregate"
+	"github.com/vutratenko/shturval-alert-wall/internal/analysis"
 	"github.com/vutratenko/shturval-alert-wall/internal/auth"
 	"github.com/vutratenko/shturval-alert-wall/internal/authorization"
 	"github.com/vutratenko/shturval-alert-wall/internal/config"
@@ -23,6 +28,7 @@ import (
 	"github.com/vutratenko/shturval-alert-wall/internal/model"
 	"github.com/vutratenko/shturval-alert-wall/internal/push"
 	"github.com/vutratenko/shturval-alert-wall/internal/source"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,6 +38,13 @@ import (
 var content embed.FS
 
 func main() {
+	if os.Getenv("RUN_MODE") == "executor" {
+		if err := runExecutor(); err != nil {
+			slog.Error("executor", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg := config.Load()
 	if raw := os.Getenv("SHTURVAL_RBAC_ENABLED"); raw != "" && raw != "true" && raw != "false" {
 		slog.Error("SHTURVAL_RBAC_ENABLED must be true or false")
@@ -72,6 +85,42 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if os.Getenv("ANALYSIS_ENABLED") == "true" {
+		plannerURL, token, path := os.Getenv("ANALYSIS_PLANNER_URL"), os.Getenv("ANALYSIS_PLANNER_TOKEN"), os.Getenv("ANALYSIS_DB_PATH")
+		if !cfg.ShturvalRBAC || plannerURL == "" || token == "" || path == "" {
+			slog.Error("analysis requires Shturval RBAC, planner URL, token and database path")
+			os.Exit(1)
+		}
+		store, err := analysis.Open(path)
+		if err != nil {
+			slog.Error("open analysis store", "err", err)
+			os.Exit(1)
+		}
+		defer store.Close()
+		api.Analyses = httpapi.NewAnalyses(ctx, store, analysis.Planner{URL: plannerURL, Token: token})
+	}
+	if os.Getenv("REMEDIATION_ENABLED") == "true" {
+		fix := &analysis.ExecutorClient{
+			URL: os.Getenv("REMEDIATION_EXECUTOR_URL"), Token: os.Getenv("REMEDIATION_EXECUTOR_TOKEN"),
+			Cluster: os.Getenv("REMEDIATION_CLUSTER"), Namespace: os.Getenv("REMEDIATION_NAMESPACE"),
+		}
+		redirect, err := url.Parse(cfg.Auth.RedirectURL)
+		if api.Analyses == nil || err != nil || redirect.Scheme != "https" || redirect.Host == "" ||
+			fix.URL == "" || fix.Token == "" || fix.Cluster == "" || fix.Namespace == "" {
+			slog.Error("invalid remediation configuration")
+			os.Exit(1)
+		}
+		if err := json.Unmarshal([]byte(os.Getenv("REMEDIATION_USERS")), &api.Analyses.Users); err != nil || len(api.Analyses.Users) == 0 {
+			slog.Error("remediation requires mapped Shturval users")
+			os.Exit(1)
+		}
+		if err := json.Unmarshal([]byte(os.Getenv("REMEDIATION_GROUPS")), &api.Analyses.Groups); err != nil {
+			slog.Error("invalid remediation group map")
+			os.Exit(1)
+		}
+		api.Analyses.Fix = fix
+		api.Analyses.Origin = redirect.Scheme + "://" + redirect.Host
+	}
 
 	var k8s client.Reader
 	needK8s := (cfg.DiscoveryEnabled && cfg.SourceMode != "fake" && cfg.SourceMode != "vmselect") || cfg.Auth.Enabled
@@ -140,6 +189,39 @@ func main() {
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdown)
+}
+
+func runExecutor() error {
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return err
+	}
+	kube, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	executor := analysis.Executor{
+		Kube: kube, Token: os.Getenv("REMEDIATION_EXECUTOR_TOKEN"),
+		Scope: analysis.Target{Cluster: os.Getenv("REMEDIATION_CLUSTER"), Namespace: os.Getenv("REMEDIATION_NAMESPACE")},
+		Names: strings.Fields(os.Getenv("REMEDIATION_DEPLOYMENTS")),
+	}
+	if executor.Token == "" || executor.Scope.Cluster == "" || executor.Scope.Namespace == "" || len(executor.Names) == 0 {
+		return fmt.Errorf("invalid executor configuration")
+	}
+	srv := &http.Server{Addr: ":8080", Handler: executor.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	err = srv.ListenAndServe()
+	if err == http.ErrServerClosed {
+		return nil
+	}
+	return err
 }
 
 func refreshPolicy(ctx context.Context, policy *authorization.Cache) {

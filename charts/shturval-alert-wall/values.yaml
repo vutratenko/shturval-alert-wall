@@ -43,6 +43,31 @@ sources:
   vmselectUrl: ""
   runbookBaseUrl: ""
   discoveryEnabled: "true"
+analysis:
+  enabled: false
+  image: ""
+  secretName: ""
+  storageSize: 1Gi
+  modelGateway:
+    url: ""
+    model: ""
+    tokenSecretName: ""
+    tokenSecretKey: model-gateway-token
+    fqdn: ""
+    namespace: ""
+    podSelector: {}
+    port: 8080
+remediation:
+  enabled: false
+  cluster: ""
+  namespace: ""
+  deployments: []
+  secretName: ""
+  identity:
+    users: {}
+    groups: {}
+  apiCIDRs: []
+  apiPorts: [443, 6443]
 pollInterval: 1s
 groupWindow: 15m
 pollTimeout: 5s

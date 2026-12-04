@@ -73,6 +73,7 @@ func (s *Server) scopedStream(w http.ResponseWriter, r *http.Request) {
 		if prev.AccessRevision != revision || !prev.GeneratedAt.Equal(raw.GeneratedAt) {
 			next := s.Projector.Snapshot(raw, a)
 			next.AccessRevision = revision
+			next.Analysis = s.Analyses != nil
 			writeSSE(w, flusher, "snapshot", next)
 			if prev.AccessRevision == revision && !prev.GeneratedAt.IsZero() {
 				for _, ev := range authorization.Diff(prev, next) {

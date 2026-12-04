@@ -97,6 +97,7 @@ const (
 )
 
 type Snapshot struct {
+	Analysis       bool             `json:"analysis,omitempty"`
 	AccessRevision string           `json:"accessRevision,omitempty"`
 	GeneratedAt    time.Time        `json:"generatedAt"`
 	Mood           Mood             `json:"mood"`

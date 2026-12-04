@@ -72,6 +72,30 @@ jobs:
         with: { version: v3.16.4 }
       - run: helm lint charts/shturval-alert-wall
       - run: helm template alert-wall charts/shturval-alert-wall > /dev/null
+      - run: helm lint charts/shturval-alert-wall -f charts/shturval-alert-wall/values-cluster.yaml -f charts/shturval-alert-wall/tests/analysis-values.yaml
+  planner:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f planner/Dockerfile -t alert-wall-planner:test .
+      - run: docker run --rm --network none --read-only --tmpfs /tmp --mount "type=bind,source=$PWD/planner/test_smoke.py,target=/app/test_smoke.py,readonly" --entrypoint python alert-wall-planner:test /app/test_smoke.py
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested planner image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          image="ghcr.io/vutratenko/shturval-alert-wall:planner-sha-${GITHUB_SHA}"
+          docker tag alert-wall-planner:test "$image"
+          docker push "$image"
+          digest=$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')
+          printf 'Set analysis.image to `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
   image:
     needs: test
     runs-on: ubuntu-latest

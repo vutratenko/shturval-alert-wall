@@ -1,0 +1,230 @@
+{{- if .Values.remediation.enabled }}
+{{- if not .Values.analysis.enabled }}
+{{- fail "remediation.enabled requires analysis.enabled" }}
+{{- end }}
+{{- $cfg := .Values.remediation }}
+{{- $wall := include "alertwall.name" . }}
+{{- $ns := include "alertwall.namespace" . }}
+{{- $name := printf "%s-executor" $wall }}
+{{- $globalName := printf "%s-%s" $ns $name }}
+{{- $target := required "remediation.namespace is required" $cfg.namespace }}
+{{- $cluster := required "remediation.cluster is required" $cfg.cluster }}
+{{- $secret := required "remediation.secretName is required" $cfg.secretName }}
+{{- if or (empty $cfg.deployments) (empty $cfg.identity.users) (empty $cfg.apiCIDRs) (empty $cfg.apiPorts) }}
+{{- fail "remediation requires deployments, verified identity.users, apiCIDRs and apiPorts" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $globalName }}
+  namespace: {{ $target }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: {{ toJson $cfg.deployments }}
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $globalName }}
+  namespace: {{ $target }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $globalName }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $globalName }}
+rules:
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $globalName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $globalName }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $globalName }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - operations: ["UPDATE"]
+        apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        resources: ["deployments"]
+  matchConditions:
+    - name: executor
+      expression: {{ printf "request.userInfo.username == 'system:serviceaccount:%s:%s'" $ns $name | quote }}
+  variables:
+    - name: annotation
+      expression: "'alert-wall.shturval.tech/restart-request'"
+    - name: annotations
+      expression: "object.spec.template.metadata.?annotations.orValue({})"
+    - name: oldAnnotations
+      expression: "oldObject.spec.template.metadata.?annotations.orValue({})"
+  validations:
+    - expression: >-
+        variables.annotation in variables.annotations &&
+        variables.annotations[variables.annotation].matches('^[a-f0-9]{32}$') &&
+        variables.annotations.all(k, k == variables.annotation || (k in variables.oldAnnotations && variables.annotations[k] == variables.oldAnnotations[k])) &&
+        variables.oldAnnotations.all(k, k == variables.annotation || k in variables.annotations)
+      message: Only the restart request annotation may change.
+    - expression: >-
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.spec.template.metadata.?labels == oldObject.spec.template.metadata.?labels &&
+        object.spec.template.metadata.?name == oldObject.spec.template.metadata.?name &&
+        object.spec.template.metadata.?namespace == oldObject.spec.template.metadata.?namespace &&
+        object.spec.template.metadata.?finalizers == oldObject.spec.template.metadata.?finalizers &&
+        object.spec.template.metadata.?ownerReferences == oldObject.spec.template.metadata.?ownerReferences &&
+        object.spec.template.spec == oldObject.spec.template.spec &&
+        object.spec.selector == oldObject.spec.selector &&
+        object.spec.?replicas == oldObject.spec.?replicas &&
+        object.spec.?strategy == oldObject.spec.?strategy &&
+        object.spec.?paused == oldObject.spec.?paused &&
+        object.spec.?minReadySeconds == oldObject.spec.?minReadySeconds &&
+        object.spec.?revisionHistoryLimit == oldObject.spec.?revisionHistoryLimit &&
+        object.spec.?progressDeadlineSeconds == oldObject.spec.?progressDeadlineSeconds
+      message: Executor may only request a Deployment restart.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $globalName }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: {{ $globalName }}
+  validationActions: [Deny]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: executor
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - { name: RUN_MODE, value: executor }
+            - { name: REMEDIATION_CLUSTER, value: {{ $cluster | quote }} }
+            - { name: REMEDIATION_NAMESPACE, value: {{ $target | quote }} }
+            - { name: REMEDIATION_DEPLOYMENTS, value: {{ join " " $cfg.deployments | quote }} }
+            - name: REMEDIATION_EXECUTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: executor-token
+          volumeMounts:
+            - name: api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { cpu: 250m, memory: 128Mi }
+      volumes:
+        - name: api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - { key: ca.crt, path: ca.crt }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $wall }}
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    - to:
+        {{- range $cfg.apiCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        {{- range $cfg.apiPorts }}
+        - { protocol: TCP, port: {{ int . }} }
+        {{- end }}
+{{- end }}

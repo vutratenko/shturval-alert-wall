@@ -86,7 +86,7 @@ metadata:
   namespace: {{ include "alertwall.namespace" . }}
 spec:
   replicas: {{ .Values.replicas }}
-  {{- if .Values.push.persistence.enabled }}
+  {{- if or .Values.push.persistence.enabled .Values.analysis.enabled }}
   strategy:
     type: Recreate
     rollingUpdate: null
@@ -106,7 +106,7 @@ spec:
         - name: {{ . }}
         {{- end }}
       {{- end }}
-      {{- if .Values.push.persistence.enabled }}
+      {{- if or .Values.push.persistence.enabled .Values.analysis.enabled }}
       securityContext:
         fsGroup: 65532
       {{- end }}
@@ -148,6 +148,38 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- if .Values.remediation.enabled }}
+            - name: REMEDIATION_ENABLED
+              value: "true"
+            - name: REMEDIATION_EXECUTOR_URL
+              value: {{ printf "http://%s-executor:8080" (include "alertwall.name" .) | quote }}
+            - name: REMEDIATION_CLUSTER
+              value: {{ .Values.remediation.cluster | quote }}
+            - name: REMEDIATION_NAMESPACE
+              value: {{ .Values.remediation.namespace | quote }}
+            - name: REMEDIATION_USERS
+              value: {{ .Values.remediation.identity.users | toJson | quote }}
+            - name: REMEDIATION_GROUPS
+              value: {{ .Values.remediation.identity.groups | toJson | quote }}
+            - name: REMEDIATION_EXECUTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.remediation.secretName | quote }}
+                  key: executor-token
+            {{- end }}
+            {{- if .Values.analysis.enabled }}
+            - name: ANALYSIS_ENABLED
+              value: "true"
+            - name: ANALYSIS_PLANNER_URL
+              value: {{ printf "http://%s-planner:8080" (include "alertwall.name" .) | quote }}
+            - name: ANALYSIS_DB_PATH
+              value: /analysis/analyses.sqlite3
+            - name: ANALYSIS_PLANNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.analysis.secretName | quote }}
+                  key: planner-token
+            {{- end }}
             {{- if .Values.authorization.shturval.enabled }}
             - name: SHTURVAL_RBAC_ENABLED
               value: "true"
@@ -176,10 +208,16 @@ spec:
             - name: PUSH_STORE_PATH
               value: /data
             {{- end }}
-          {{- if .Values.push.persistence.enabled }}
+          {{- if or .Values.push.persistence.enabled .Values.analysis.enabled }}
           volumeMounts:
+            {{- if .Values.push.persistence.enabled }}
             - name: push-data
               mountPath: /data
+            {{- end }}
+            {{- if .Values.analysis.enabled }}
+            - name: analysis-data
+              mountPath: /analysis
+            {{- end }}
           {{- end }}
           readinessProbe:
             httpGet:
@@ -197,11 +235,18 @@ spec:
             runAsNonRoot: true
             capabilities:
               drop: [ALL]
-      {{- if .Values.push.persistence.enabled }}
+      {{- if or .Values.push.persistence.enabled .Values.analysis.enabled }}
       volumes:
+        {{- if .Values.push.persistence.enabled }}
         - name: push-data
           persistentVolumeClaim:
             claimName: {{ include "alertwall.name" . }}-push
+        {{- end }}
+        {{- if .Values.analysis.enabled }}
+        - name: analysis-data
+          persistentVolumeClaim:
+            claimName: {{ include "alertwall.name" . }}-analysis
+        {{- end }}
       {{- end }}
 ---
 {{- if .Values.push.persistence.enabled }}

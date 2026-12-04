@@ -22,3 +22,13 @@ gateway:
 push:
   persistence:
     enabled: true
+analysis:
+  enabled: false
+  secretName: shturval-alert-wall-analysis
+  modelGateway:
+    url: https://openrouter.ai/api/v1
+    model: openai/baidu/ernie-5.5-flash-preview:free
+    tokenSecretName: openai-tokens
+    tokenSecretKey: openrouter
+    fqdn: openrouter.ai
+    port: 443

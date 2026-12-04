@@ -78,6 +78,7 @@ type Cache struct {
 	// ScopeNamespaces are trusted management namespaces for cluster/namespace grants.
 	ScopeNamespaces []string
 	mu              sync.RWMutex
+	refreshMu       sync.Mutex
 	index           index
 }
 
@@ -125,6 +126,8 @@ func (c *Cache) list(ctx context.Context, kind, namespace string) ([]unstructure
 }
 
 func (c *Cache) Refresh(ctx context.Context) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
 	started := time.Now()
 	permissions, err := c.list(ctx, "Permission", c.BackendNamespace)
 	if err != nil {

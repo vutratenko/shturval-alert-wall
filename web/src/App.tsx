@@ -67,6 +67,7 @@ export function App() {
           key={snapshot?.accessRevision}
           cluster={selected}
           silenceEnabled={snapshot?.silence === true}
+          analysisEnabled={snapshot?.analysis === true}
           scoped={!!snapshot?.accessRevision}
           onClose={() => setSelectedName(null)}
         />

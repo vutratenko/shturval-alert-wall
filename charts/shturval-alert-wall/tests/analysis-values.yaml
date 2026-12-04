@@ -1,0 +1,24 @@
+analysis:
+  enabled: true
+  image: example.com/planner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  secretName: planner
+  modelGateway:
+    fqdn: ""
+    tokenSecretName: ""
+    tokenSecretKey: model-gateway-token
+    port: 8080
+    url: http://model.model.svc:8080/v1
+    model: openai/test
+    namespace: model
+    podSelector:
+      app: model
+remediation:
+  enabled: true
+  cluster: sion2k-cluster
+  namespace: pilot
+  deployments: [worker]
+  secretName: executor
+  identity:
+    users:
+      test-sub: test-user
+  apiCIDRs: [10.0.0.1/32]

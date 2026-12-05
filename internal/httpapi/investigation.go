@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vutratenko/shturval-alert-wall/internal/analysis"
+	"github.com/vutratenko/shturval-alert-wall/internal/authorization"
 	"github.com/vutratenko/shturval-alert-wall/internal/model"
 	"github.com/vutratenko/shturval-alert-wall/internal/source"
 )
@@ -21,35 +22,45 @@ func (s *Server) investigateSelected(record *analysis.Record, alerts []model.Ale
 	if a.Reader == nil {
 		return alerts
 	}
-	var selected, legacy []model.Alert
+	var legacy []model.Alert
+	var namespaces []string
+	groups := make(map[string][]model.Alert)
 	for _, alert := range alerts {
-		if alert.Labels["cluster"] == a.ReaderCluster && alert.Labels["namespace"] == a.ReaderNamespace {
-			selected = append(selected, alert)
-		} else {
+		cluster, namespace := alert.Labels["cluster"], alert.Labels["namespace"]
+		if !investigationScope(*record, cluster, namespace, a.ReaderCluster) {
 			legacy = append(legacy, alert)
+			continue
 		}
-	}
-	if len(selected) == 0 {
-		return legacy
-	}
-	current := analysis.Investigation{Namespace: a.ReaderNamespace, Status: "analyzing"}
-	for i, alert := range selected {
-		detail := incidentEvidence(alert)
-		if alert.Alertname != "KubeHpaMaxedOut" && alert.Labels["job"] != "kube-state-metrics" && alert.Labels["pod"] != "" {
-			detail += ". Pod: " + bounded(alert.Labels["pod"], 192)
+		if groups[namespace] == nil {
+			namespaces = append(namespaces, namespace)
 		}
-		current.Evidence = append(current.Evidence, analysis.Evidence{
-			ID: fmt.Sprintf("alert-%d", i+1), Kind: "alert", Title: bounded(alert.Alertname, 128), Detail: detail,
-		})
+		groups[namespace] = append(groups[namespace], alert)
 	}
-	record.Investigations = append(record.Investigations, current)
-	run := &record.Investigations[len(record.Investigations)-1]
-	s.saveInvestigation(*record)
 	ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
 	defer cancel()
-	s.investigate(ctx, record, run, session)
-	s.saveInvestigation(*record)
+	for _, namespace := range namespaces {
+		current := analysis.Investigation{Cluster: a.ReaderCluster, Namespace: namespace, Status: "analyzing"}
+		for i, alert := range groups[namespace] {
+			detail := incidentEvidence(alert)
+			if alert.Alertname != "KubeHpaMaxedOut" && alert.Labels["job"] != "kube-state-metrics" && alert.Labels["pod"] != "" {
+				detail += ". Pod: " + bounded(alert.Labels["pod"], 192)
+			}
+			current.Evidence = append(current.Evidence, analysis.Evidence{
+				ID: fmt.Sprintf("alert-%d", i+1), Kind: "alert", Title: bounded(alert.Alertname, 128), Detail: detail,
+			})
+		}
+		record.Investigations = append(record.Investigations, current)
+		run := &record.Investigations[len(record.Investigations)-1]
+		s.saveInvestigation(*record)
+		s.investigate(ctx, record, run, session)
+		s.saveInvestigation(*record)
+	}
 	return legacy
+}
+
+func investigationScope(record analysis.Record, cluster, namespace, readerCluster string) bool {
+	return cluster != "" && cluster == readerCluster && analysis.ValidInvestigationNamespace(namespace) &&
+		slices.Contains(record.Scopes, authorization.Scope{Cluster: cluster, Namespace: namespace})
 }
 
 func (s *Server) saveInvestigation(record analysis.Record) {
@@ -60,17 +71,27 @@ func (s *Server) saveInvestigation(record analysis.Record) {
 	}
 }
 
-func (s *Server) investigationIdentity(ctx context.Context, record analysis.Record, session string) (analysis.Identity, bool) {
+func (s *Server) investigationIdentity(ctx context.Context, record analysis.Record, session string) (analysis.Identity, string) {
 	a := s.Analyses
-	identity, ok := s.mappedIdentity(record.Owner, session, a.ReaderUsers, a.ReaderGroups)
-	if !ok {
-		return identity, false
+	if s.OIDCIdentity == nil || session == "" || s.Policy == nil {
+		return analysis.Identity{}, "access_denied"
 	}
-	if err := s.Policy.Refresh(ctx); err != nil {
-		return identity, false
+	issuer, subject, claims, ok := s.OIDCIdentity(session)
+	if !ok || subject == "" || subject != record.Owner || s.Policy.Refresh(ctx) != nil {
+		return analysis.Identity{}, "access_denied"
 	}
 	access, _, status := s.access(session)
-	return identity, status == http.StatusOK && canReadAnalysis(access, record)
+	if status != http.StatusOK || !canReadAnalysis(access, record) {
+		return analysis.Identity{}, "access_denied"
+	}
+	if a.ResolveInvestigationIdentity == nil {
+		return analysis.Identity{}, "identity_unavailable"
+	}
+	identity, err := a.ResolveInvestigationIdentity(ctx, issuer, subject, claims)
+	if err != nil {
+		return analysis.Identity{}, "identity_unavailable"
+	}
+	return identity, ""
 }
 
 func (s *Server) canReadInvestigations(ctx context.Context, record analysis.Record, session string) bool {
@@ -79,11 +100,15 @@ func (s *Server) canReadInvestigations(ctx context.Context, record analysis.Reco
 		if len(run.Checks) == 0 {
 			continue
 		}
-		if a.Reader == nil || run.Namespace != a.ReaderNamespace {
+		cluster := run.Cluster
+		if cluster == "" {
+			cluster = a.ReaderCluster
+		}
+		if a.Reader == nil || !investigationScope(record, cluster, run.Namespace, a.ReaderCluster) {
 			return false
 		}
-		identity, ok := s.mappedIdentity(record.Owner, session, a.ReaderUsers, a.ReaderGroups)
-		if !ok || a.Reader.Authorize(ctx, analysis.ReadRequest{
+		identity, reason := s.investigationIdentity(ctx, record, session)
+		if reason != "" || a.Reader.Authorize(ctx, analysis.ReadRequest{
 			Identity: identity, Namespace: run.Namespace, Checks: run.Checks,
 		}) != nil {
 			return false
@@ -104,10 +129,14 @@ func (s *Server) investigate(ctx context.Context, record *analysis.Record, run *
 			run.Reason = "timeout"
 			return
 		}
-		identity, ok := s.investigationIdentity(ctx, *record, session)
-		if !ok || (len(run.Checks) > 0 && a.Reader.Authorize(ctx, analysis.ReadRequest{
+		identity, reason := s.investigationIdentity(ctx, *record, session)
+		if reason != "" {
+			run.Reason = reason
+			return
+		}
+		if len(run.Checks) > 0 && a.Reader.Authorize(ctx, analysis.ReadRequest{
 			Namespace: run.Namespace, Identity: identity, Checks: run.Checks,
-		}) != nil) {
+		}) != nil {
 			run.Reason = "access_denied"
 			return
 		}
@@ -136,9 +165,9 @@ func (s *Server) investigate(ctx context.Context, record *analysis.Record, run *
 			run.Reason = "protocol_error"
 			return
 		}
-		identity, ok = s.investigationIdentity(ctx, *record, session)
-		if !ok {
-			run.Reason = "access_denied"
+		identity, reason = s.investigationIdentity(ctx, *record, session)
+		if reason != "" {
+			run.Reason = reason
 			return
 		}
 		tool := *result.Tool

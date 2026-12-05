@@ -12,6 +12,7 @@ import (
 )
 
 type Investigation struct {
+	Cluster   string              `json:"cluster,omitempty"`
 	Namespace string              `json:"namespace"`
 	Status    string              `json:"status"`
 	Reason    string              `json:"reason,omitempty"`

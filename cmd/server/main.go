@@ -180,6 +180,10 @@ func main() {
 		policy := &authorization.Cache{Reader: k8s, BackendNamespace: cfg.PermissionsNamespace, ScopeNamespaces: cfg.ScopeNamespaces}
 		projector := authorization.Projector{Thresholds: cfg.Mood, GroupWindow: cfg.GroupWindow}
 		api.Policy, api.Identity, api.Projector = policy, authSvc.Identity, projector
+		api.OIDCIdentity = authSvc.OIDCIdentity
+		if api.Analyses != nil {
+			api.Analyses.ResolveInvestigationIdentity = (analysis.OIDCMapper{Reader: k8s}).Resolve
+		}
 		dispatcher.Policy, dispatcher.Identity, dispatcher.Projector = policy, authSvc.Identity, projector
 		go refreshPolicy(ctx, policy)
 	}
@@ -231,15 +235,8 @@ func configureInvestigation(a *httpapi.Analyses) error {
 		return nil
 	}
 	a.ReaderCluster = os.Getenv("INVESTIGATION_CLUSTER")
-	a.ReaderNamespace = os.Getenv("INVESTIGATION_NAMESPACE")
-	if address == "" || token == "" || a.ReaderCluster == "" || a.ReaderNamespace == "" {
-		return fmt.Errorf("reader URL, token, cluster and namespace are required")
-	}
-	if err := json.Unmarshal([]byte(os.Getenv("INVESTIGATION_USERS")), &a.ReaderUsers); err != nil || len(a.ReaderUsers) == 0 {
-		return fmt.Errorf("verified investigation users are required")
-	}
-	if err := json.Unmarshal([]byte(os.Getenv("INVESTIGATION_GROUPS")), &a.ReaderGroups); err != nil {
-		return fmt.Errorf("invalid investigation groups")
+	if address == "" || token == "" || a.ReaderCluster == "" {
+		return fmt.Errorf("reader URL, token and cluster are required")
 	}
 	a.Reader = &analysis.ReaderClient{URL: address, Token: token}
 	return nil
@@ -258,10 +255,9 @@ func runReader() error {
 	if err != nil {
 		return err
 	}
-	reader := analysis.Reader{Kube: kube, Auth: authorizer, Token: os.Getenv("INVESTIGATION_READER_TOKEN"),
-		Namespace: os.Getenv("INVESTIGATION_NAMESPACE")}
-	if reader.Token == "" || reader.Namespace == "" {
-		return fmt.Errorf("reader token and namespace are required")
+	reader := analysis.Reader{Kube: kube, Auth: authorizer, Token: os.Getenv("INVESTIGATION_READER_TOKEN")}
+	if reader.Token == "" {
+		return fmt.Errorf("reader token is required")
 	}
 	return runInternalHTTP(reader.Handler())
 }

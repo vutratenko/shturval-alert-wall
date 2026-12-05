@@ -26,6 +26,7 @@ type Server struct {
 	Analyses       *Analyses
 	Policy         *authorization.Cache
 	Identity       func(string) (string, []string, bool)
+	OIDCIdentity   func(string) (string, string, []string, bool)
 	Projector      authorization.Projector
 	Hub            *Hub
 	Static         fs.FS

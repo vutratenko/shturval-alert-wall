@@ -13,6 +13,7 @@ import (
 const sessionCookieName = "alertwall_session"
 
 type sessionPayload struct {
+	Issuer string    `json:"-"`
 	Sub    string    `json:"sub"`
 	Email  string    `json:"email,omitempty"`
 	Exp    time.Time `json:"exp"`

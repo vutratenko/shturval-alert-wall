@@ -44,6 +44,12 @@ func (s *Service) Identity(id string) (string, []string, bool) {
 	return p.Sub, p.Groups, ok
 }
 
+// OIDCIdentity returns only claims from the verified server-side login.
+func (s *Service) OIDCIdentity(id string) (string, string, []string, bool) {
+	p, ok := s.lookup(id)
+	return p.Issuer, p.Sub, p.Groups, ok && p.Issuer != "" && p.Sub != ""
+}
+
 func (s *Service) lookup(id string) (sessionPayload, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -199,9 +205,10 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := sessionPayload{
-		Sub:   idTok.Subject,
-		Email: claims.Email,
-		Exp:   time.Now().Add(s.ttl),
+		Issuer: idTok.Issuer,
+		Sub:    idTok.Subject,
+		Email:  claims.Email,
+		Exp:    time.Now().Add(s.ttl),
 	}
 	var sess string
 	if s.sessions == nil {

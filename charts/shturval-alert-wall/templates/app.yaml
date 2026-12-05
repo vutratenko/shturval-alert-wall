@@ -187,12 +187,6 @@ spec:
               value: {{ printf "http://%s-reader:8080" (include "alertwall.name" $) | quote }}
             - name: INVESTIGATION_CLUSTER
               value: {{ .cluster | quote }}
-            - name: INVESTIGATION_NAMESPACE
-              value: {{ .namespace | quote }}
-            - name: INVESTIGATION_USERS
-              value: {{ .identity.users | toJson | quote }}
-            - name: INVESTIGATION_GROUPS
-              value: {{ .identity.groups | toJson | quote }}
             - name: INVESTIGATION_READER_TOKEN
               valueFrom:
                 secretKeyRef:

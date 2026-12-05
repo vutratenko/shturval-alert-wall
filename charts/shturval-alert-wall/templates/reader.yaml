@@ -9,11 +9,10 @@
 {{- $wall := include "alertwall.name" . }}
 {{- $name := printf "%s-reader" $wall }}
 {{- $ns := include "alertwall.namespace" . }}
-{{- $target := required "analysis.investigation.namespace is required" $cfg.namespace }}
-{{- $cluster := required "analysis.investigation.cluster is required" $cfg.cluster }}
+{{- $_ := required "analysis.investigation.cluster is required" $cfg.cluster }}
 {{- $secret := required "analysis.investigation.secretName is required" $cfg.secretName }}
-{{- if or (empty $cfg.apiCIDRs) (empty $cfg.apiPorts) (empty $cfg.identity.users) }}
-{{- fail "investigation reader requires apiCIDRs, apiPorts and verified identity.users" }}
+{{- if or (empty $cfg.apiCIDRs) (empty $cfg.apiPorts) }}
+{{- fail "investigation reader requires apiCIDRs and apiPorts" }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
@@ -23,10 +22,9 @@ metadata:
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+kind: ClusterRole
 metadata:
   name: {{ $ns }}-{{ $name }}
-  namespace: {{ $target }}
 rules:
   - apiGroups: [""]
     resources: ["pods", "events"]
@@ -45,18 +43,40 @@ rules:
     verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
+kind: ClusterRoleBinding
 metadata:
   name: {{ $ns }}-{{ $name }}
-  namespace: {{ $target }}
 subjects:
   - kind: ServiceAccount
     name: {{ $name }}
     namespace: {{ $ns }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: Role
+  kind: ClusterRole
   name: {{ $ns }}-{{ $name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $ns }}-{{ $wall }}-investigation-oidc
+rules:
+  - apiGroups: ["node.shturval.tech"]
+    resources: ["nodeconfigitems"]
+    resourceNames: ["controlplane-oidc-nci"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $ns }}-{{ $wall }}-investigation-oidc
+subjects:
+  - kind: ServiceAccount
+    name: {{ $wall }}
+    namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $ns }}-{{ $wall }}-investigation-oidc
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -94,7 +114,6 @@ spec:
               port: 8080
           env:
             - { name: RUN_MODE, value: reader }
-            - { name: INVESTIGATION_NAMESPACE, value: {{ $target | quote }} }
             - name: INVESTIGATION_READER_TOKEN
               valueFrom:
                 secretKeyRef:

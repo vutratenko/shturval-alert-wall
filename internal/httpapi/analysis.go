@@ -25,20 +25,18 @@ import (
 )
 
 type Analyses struct {
-	store                *analysis.Store
-	planner              analysis.Planner
-	ctx                  context.Context
-	slots                chan struct{}
-	Fix                  *analysis.ExecutorClient
-	Users                map[string]string
-	Groups               map[string]string
-	Origin               string
-	InvestigationEnabled bool
-	Reader               *analysis.ReaderClient
-	ReaderCluster        string
-	ReaderNamespace      string
-	ReaderUsers          map[string]string
-	ReaderGroups         map[string]string
+	store                        *analysis.Store
+	planner                      analysis.Planner
+	ctx                          context.Context
+	slots                        chan struct{}
+	Fix                          *analysis.ExecutorClient
+	Users                        map[string]string
+	Groups                       map[string]string
+	Origin                       string
+	InvestigationEnabled         bool
+	Reader                       *analysis.ReaderClient
+	ReaderCluster                string
+	ResolveInvestigationIdentity func(context.Context, string, string, []string) (analysis.Identity, error)
 }
 
 func NewAnalyses(ctx context.Context, store *analysis.Store, planner analysis.Planner) *Analyses {

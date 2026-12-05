@@ -71,10 +71,9 @@ var resourceKinds = map[string]schema.GroupVersionResource{
 }
 
 type Reader struct {
-	Kube      dynamic.Interface
-	Auth      authclient.AuthorizationV1Interface
-	Namespace string
-	Token     string
+	Kube  dynamic.Interface
+	Auth  authclient.AuthorizationV1Interface
+	Token string
 }
 
 func (r Reader) Handler() http.Handler {
@@ -95,10 +94,11 @@ func (r Reader) serve(w http.ResponseWriter, req *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, 16<<10))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil || dec.Decode(new(any)) != io.EOF ||
-		body.Namespace == "" || body.Namespace != r.Namespace || body.Identity.User == "" ||
-		strings.HasPrefix(body.Identity.User, "system:") || len(body.Identity.Groups) > 40 ||
+		!ValidInvestigationNamespace(body.Namespace) || !strings.HasPrefix(body.Identity.User, identityPrefix) ||
+		!validIdentityPart(strings.TrimPrefix(body.Identity.User, identityPrefix)) || len(body.Identity.Groups) > 40 ||
 		slices.ContainsFunc(body.Identity.Groups, func(group string) bool {
-			return strings.HasPrefix(group, "system:") && group != "system:authenticated"
+			return group != "system:authenticated" && (!strings.HasPrefix(group, identityPrefix) ||
+				!validIdentityPart(strings.TrimPrefix(group, identityPrefix)))
 		}) {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -111,7 +111,7 @@ func (r Reader) serve(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		for _, check := range body.Checks {
-			if !r.allowed(ctx, body.Identity, check) {
+			if !r.allowed(ctx, body.Namespace, body.Identity, check) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -132,7 +132,11 @@ func (r Reader) serve(w http.ResponseWriter, req *http.Request) {
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-func (r Reader) allowed(ctx context.Context, identity Identity, check PermissionCheck) bool {
+func ValidInvestigationNamespace(namespace string) bool {
+	return namespace != "" && len(validation.IsDNS1123Label(namespace)) == 0
+}
+
+func (r Reader) allowed(ctx context.Context, namespace string, identity Identity, check PermissionCheck) bool {
 	resource, ok := resourceKinds[check.Kind]
 	if !ok || (check.Verb != "get" && check.Verb != "list") || r.Auth == nil {
 		return false
@@ -141,10 +145,10 @@ func (r Reader) allowed(ctx context.Context, identity Identity, check Permission
 		(check.Verb == "list" && check.Name != "") {
 		return false
 	}
-	response, err := r.Auth.LocalSubjectAccessReviews(r.Namespace).Create(ctx, &authv1.LocalSubjectAccessReview{
+	response, err := r.Auth.LocalSubjectAccessReviews(namespace).Create(ctx, &authv1.LocalSubjectAccessReview{
 		Spec: authv1.SubjectAccessReviewSpec{
 			User: identity.User, Groups: identity.Groups,
-			ResourceAttributes: &authv1.ResourceAttributes{Namespace: r.Namespace, Group: resource.Group,
+			ResourceAttributes: &authv1.ResourceAttributes{Namespace: namespace, Group: resource.Group,
 				Version: resource.Version, Resource: resource.Resource, Verb: check.Verb, Name: check.Name},
 		},
 	}, metav1.CreateOptions{})
@@ -158,7 +162,7 @@ func (r Reader) read(ctx context.Context, req ReadRequest) (ReadResult, error) {
 		return out, ErrReadDenied
 	}
 	permit := func(check PermissionCheck) bool {
-		if !r.allowed(ctx, req.Identity, check) {
+		if !r.allowed(ctx, req.Namespace, req.Identity, check) {
 			return false
 		}
 		out.Checks = append(out.Checks, check)
@@ -168,7 +172,7 @@ func (r Reader) read(ctx context.Context, req ReadRequest) (ReadResult, error) {
 		if kind == "Event" || !permit(PermissionCheck{Kind: kind, Name: name, Verb: "get"}) {
 			return nil, ErrReadDenied
 		}
-		return r.Kube.Resource(resourceKinds[kind]).Namespace(r.Namespace).Get(ctx, name, metav1.GetOptions{})
+		return r.Kube.Resource(resourceKinds[kind]).Namespace(req.Namespace).Get(ctx, name, metav1.GetOptions{})
 	}
 	object, err := load(tool.Kind, tool.Resource)
 	if err != nil {
@@ -181,7 +185,7 @@ func (r Reader) read(ctx context.Context, req ReadRequest) (ReadResult, error) {
 		if object.GetUID() == "" || !permit(PermissionCheck{Kind: "Event", Verb: "list"}) {
 			return out, ErrReadDenied
 		}
-		list, err := r.Kube.Resource(resourceKinds["Event"]).Namespace(r.Namespace).List(ctx, metav1.ListOptions{
+		list, err := r.Kube.Resource(resourceKinds["Event"]).Namespace(req.Namespace).List(ctx, metav1.ListOptions{
 			FieldSelector: fields.OneTermEqualSelector("involvedObject.uid", string(object.GetUID())).String(), Limit: 12,
 		})
 		if err != nil {
@@ -191,14 +195,14 @@ func (r Reader) read(ctx context.Context, req ReadRequest) (ReadResult, error) {
 			out.Items = append(out.Items, projectEvent(&event))
 		}
 	case "list_related":
-		if err := r.related(ctx, tool.Kind, object, load, permit, &out); err != nil {
+		if err := r.related(ctx, req.Namespace, tool.Kind, object, load, permit, &out); err != nil {
 			return out, err
 		}
 	}
 	return out, nil
 }
 
-func (r Reader) related(ctx context.Context, kind string, object *unstructured.Unstructured,
+func (r Reader) related(ctx context.Context, namespace, kind string, object *unstructured.Unstructured,
 	load func(string, string) (*unstructured.Unstructured, error), permit func(PermissionCheck) bool, out *ReadResult) error {
 	for _, owner := range object.GetOwnerReferences() {
 		if owner.Controller == nil || !*owner.Controller {
@@ -241,7 +245,7 @@ func (r Reader) related(ctx context.Context, kind string, object *unstructured.U
 	if !permit(PermissionCheck{Kind: child, Verb: "list"}) {
 		return ErrReadDenied
 	}
-	list, err := r.Kube.Resource(resourceKinds[child]).Namespace(r.Namespace).List(ctx, metav1.ListOptions{
+	list, err := r.Kube.Resource(resourceKinds[child]).Namespace(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: sel.String(), Limit: 12,
 	})
 	if err != nil {

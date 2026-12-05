@@ -17,16 +17,17 @@ type Ref struct {
 }
 
 type Record struct {
-	ID        string                `json:"id"`
-	Owner     string                `json:"owner"`
-	Refs      []Ref                 `json:"refs"`
-	Scopes    []authorization.Scope `json:"scopes"`
-	CreatedAt time.Time             `json:"createdAt"`
-	Status    string                `json:"status"`
-	Report    *Report               `json:"report,omitempty"`
-	Evidence  []Evidence            `json:"evidence,omitempty"`
-	Plan      *Plan                 `json:"plan,omitempty"`
-	FixAt     time.Time             `json:"fixAt,omitempty"`
+	ID             string                `json:"id"`
+	Owner          string                `json:"owner"`
+	Refs           []Ref                 `json:"refs"`
+	Scopes         []authorization.Scope `json:"scopes"`
+	CreatedAt      time.Time             `json:"createdAt"`
+	Status         string                `json:"status"`
+	Report         *Report               `json:"report,omitempty"`
+	Evidence       []Evidence            `json:"evidence,omitempty"`
+	Plan           *Plan                 `json:"plan,omitempty"`
+	FixAt          time.Time             `json:"fixAt,omitempty"`
+	Investigations []Investigation       `json:"investigations,omitempty"`
 }
 
 type Store struct{ db *sql.DB }

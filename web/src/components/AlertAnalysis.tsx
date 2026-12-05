@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
 import type { Alert } from '../types';
 
 type Evidence = { id: string; title: string; detail: string };
+type Investigation = {
+  namespace: string;
+  status: string;
+  reason?: string;
+  text?: string;
+  evidence?: Evidence[];
+  steps?: { tool: { name: string; kind: string; resource: string }; status: string }[];
+};
 type Result = {
   id: string;
   status: string;
   evidence?: Evidence[];
+  investigations?: Investigation[];
   plan?: { cluster: string; namespace: string; name: string; expiresAt: string };
   planHash?: string;
   alertState?: string;
@@ -139,23 +149,27 @@ export function AlertAnalysis({ source, alerts, onClose }: {
         <button type="button" className="btn-quiet" onClick={onClose}>Закрыть разбор</button>
       </header>
       {error ? <p role="alert">{error}</p> : !result || result.status === 'analyzing' ? (
-        <p role="status">Собираем контекст и анализируем…</p>
-      ) : result.report ? (
         <>
-          <p>{result.report.summary}</p>
-          {result.report.findings?.length ? (
+          <p role="status">Собираем контекст и анализируем…</p>
+          {result?.investigations?.map((run) => <InvestigationReport key={run.namespace} run={run} />)}
+        </>
+      ) : result.report || result.investigations?.length ? (
+        <>
+          {result.investigations?.map((run) => <InvestigationReport key={run.namespace} run={run} />)}
+          {result.report && <p>{result.report.summary}</p>}
+          {result.report?.findings?.length ? (
             <ul>{result.report.findings.map((finding, i) => {
               const index = result.evidence?.findIndex((item) => item.id === finding.evidenceId) ?? -1;
               return <li key={i}>{finding.text}{index >= 0 && <small> [{index + 1}]</small>}</li>;
             })}</ul>
           ) : null}
-          {result.report.nextChecks?.length ? (
+          {result.report?.nextChecks?.length ? (
             <div>
               <h4>Что проверить</h4>
               <ol>{result.report.nextChecks.map((item, i) => <li key={i}>{item}</li>)}</ol>
             </div>
           ) : null}
-          {result.report.limitations?.length ? (
+          {result.report?.limitations?.length ? (
             <details>
               <summary>Ограничения</summary>
               <ul>{result.report.limitations.map((item, i) => <li key={i}>{item}</li>)}</ul>
@@ -187,5 +201,54 @@ export function AlertAnalysis({ source, alerts, onClose }: {
         </>
       ) : <p role="status">Анализ завершился без отчёта. Запустите его ещё раз.</p>}
     </section>
+  );
+}
+
+const reasons: Record<string, string> = {
+  rate_limited: 'Модель достигла лимита запросов.',
+  provider_error: 'Провайдер модели недоступен.',
+  protocol_error: 'Модель вернула неподдерживаемый ответ.',
+  planner_unavailable: 'Планировщик недоступен.',
+  timeout: 'Время расследования истекло.',
+  access_denied: 'Доступ к ресурсам не подтверждён.',
+  budget_exhausted: 'Достигнут лимит проверок.',
+  interrupted: 'Расследование прервано перезапуском Wall.',
+};
+
+const toolLabels: Record<string, string> = {
+  get_resource: 'Состояние',
+  list_related: 'Связанные ресурсы',
+  list_events: 'События',
+  query_metric: 'Метрики',
+};
+
+function InvestigationReport({ run }: { run: Investigation }) {
+  return (
+    <div className="investigation-report">
+      <h4>{run.namespace}</h4>
+      {run.reason && <p role="status">{reasons[run.reason] ?? 'Расследование остановлено.'}</p>}
+      {run.text && <ReactMarkdown
+        skipHtml
+        allowedElements={['p', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'h1', 'h2', 'h3', 'h4']}
+        unwrapDisallowed
+      >{run.text}</ReactMarkdown>}
+      {run.steps?.length ? (
+        <details open={run.status === 'analyzing'}>
+          <summary>Проверки ({run.steps.length})</summary>
+          <ol>{run.steps.map(({ tool, status }, i) => <li key={i}>
+            {toolLabels[tool.name] ?? 'Запрос'} · {tool.kind}/{tool.resource}
+            {status === 'access_denied' ? ' · доступ запрещён' : status !== 'ok' ? ' · недоступно' : ''}
+          </li>)}</ol>
+        </details>
+      ) : null}
+      {run.evidence?.length ? (
+        <details>
+          <summary>Источники ({run.evidence.length})</summary>
+          <ul>{run.evidence.map((item) => <li key={item.id}>
+            [{item.id}] {item.title} · {item.detail}
+          </li>)}</ul>
+        </details>
+      ) : null}
+    </div>
   );
 }

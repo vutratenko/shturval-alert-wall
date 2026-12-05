@@ -17,14 +17,18 @@ import (
 )
 
 func (s *Server) fixIdentity(owner, session string) (analysis.Identity, bool) {
+	return s.mappedIdentity(owner, session, s.Analyses.Users, s.Analyses.Groups)
+}
+
+func (s *Server) mappedIdentity(owner, session string, users, groups map[string]string) (analysis.Identity, bool) {
 	sub, claims, ok := s.Identity(session)
-	user := s.Analyses.Users[owner]
+	user := users[owner]
 	if !ok || sub != owner || user == "" || strings.HasPrefix(user, "system:") {
 		return analysis.Identity{}, false
 	}
 	id := analysis.Identity{User: user, Groups: []string{"system:authenticated"}}
 	for _, claim := range claims {
-		if group := s.Analyses.Groups[claim]; group != "" && !strings.HasPrefix(group, "system:") && !slices.Contains(id.Groups, group) {
+		if group := groups[claim]; group != "" && !strings.HasPrefix(group, "system:") && !slices.Contains(id.Groups, group) {
 			id.Groups = append(id.Groups, group)
 		}
 	}

@@ -5,7 +5,9 @@ import os
 import subprocess
 import sys
 import tempfile
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+
+from investigation import step
 
 
 async def diagnose():
@@ -60,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        if self.path != "/analyze":
+        if self.path not in ("/analyze", "/step"):
             self.send_error(404)
             return
         token = ("Bearer " + os.environ["PLANNER_TOKEN"]).encode()
@@ -69,10 +71,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 32768:
+            if not 0 < length <= (65536 if self.path == "/step" else 32768):
                 self.send_error(413)
                 return
             payload = self.rfile.read(length)
+            if self.path == "/step":
+                output = json.dumps(step(json.loads(payload)), ensure_ascii=False).encode()
+                self.respond(output)
+                return
             env = {key: os.environ[key] for key in (
                 "MODEL_GATEWAY_URL", "MODEL_GATEWAY_TOKEN", "MODEL_GATEWAY_MODEL",
                 "LITELLM_LOCAL_MODEL_COST_MAP",
@@ -86,9 +92,12 @@ class Handler(BaseHTTPRequestHandler):
                 ).stdout
             if len(output) > 32768 or not isinstance(json.loads(output), dict):
                 raise ValueError("invalid report")
-        except (ValueError, OSError, subprocess.SubprocessError):
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
             self.send_error(502)
             return
+        self.respond(output)
+
+    def respond(self, output):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(output)))
@@ -103,4 +112,4 @@ if __name__ == "__main__":
         for key in ("PLANNER_TOKEN", "MODEL_GATEWAY_TOKEN", "MODEL_GATEWAY_URL", "MODEL_GATEWAY_MODEL"):
             if not os.environ.get(key):
                 raise RuntimeError(f"missing {key}")
-        HTTPServer(("", 8080), Handler).serve_forever()
+        ThreadingHTTPServer(("", 8080), Handler).serve_forever()

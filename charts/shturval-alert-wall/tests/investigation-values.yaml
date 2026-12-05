@@ -1,0 +1,11 @@
+analysis:
+  investigation:
+    enabled: true
+    readerEnabled: true
+    cluster: sion2k-cluster
+    namespace: alert-wall-investigation-pilot
+    secretName: shturval-alert-wall-reader
+    identity:
+      users:
+        fixture-sub: fixture-username
+    apiCIDRs: [10.96.0.1/32]

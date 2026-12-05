@@ -595,6 +595,15 @@ button {
   color: var(--muted);
   cursor: pointer;
 }
+.investigation-report {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.investigation-report pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .alert-card .links {
   display: flex;
   flex-wrap: wrap;

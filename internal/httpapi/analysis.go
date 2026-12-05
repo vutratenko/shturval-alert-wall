@@ -25,14 +25,20 @@ import (
 )
 
 type Analyses struct {
-	store   *analysis.Store
-	planner analysis.Planner
-	ctx     context.Context
-	slots   chan struct{}
-	Fix     *analysis.ExecutorClient
-	Users   map[string]string
-	Groups  map[string]string
-	Origin  string
+	store                *analysis.Store
+	planner              analysis.Planner
+	ctx                  context.Context
+	slots                chan struct{}
+	Fix                  *analysis.ExecutorClient
+	Users                map[string]string
+	Groups               map[string]string
+	Origin               string
+	InvestigationEnabled bool
+	Reader               *analysis.ReaderClient
+	ReaderCluster        string
+	ReaderNamespace      string
+	ReaderUsers          map[string]string
+	ReaderGroups         map[string]string
 }
 
 func NewAnalyses(ctx context.Context, store *analysis.Store, planner analysis.Planner) *Analyses {
@@ -147,8 +153,30 @@ func (s *Server) startAnalysis(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runAnalysis(r analysis.Record, alerts []model.Alert, access authorization.Access, sessionID string) {
 	a := s.Analyses
 	defer func() { <-a.slots }()
-	ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
-	defer cancel()
+	if a.InvestigationEnabled {
+		alerts = s.investigateSelected(&r, alerts, sessionID)
+	}
+	if len(alerts) != 0 {
+		ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
+		s.runLegacyAnalysis(ctx, &r, alerts, access, sessionID)
+		cancel()
+	}
+	if len(r.Investigations) != 0 {
+		r.Status = "ready"
+		r.Plan = nil
+	}
+	if r.Status != "ready" {
+		r.Evidence = nil
+	}
+	saveCtx, stop := context.WithTimeout(context.WithoutCancel(a.ctx), 3*time.Second)
+	defer stop()
+	if err := a.store.Complete(saveCtx, r); err != nil {
+		slog.Error("store analysis result", "id", r.ID, "err", err)
+	}
+}
+
+func (s *Server) runLegacyAnalysis(ctx context.Context, r *analysis.Record, alerts []model.Alert, access authorization.Access, sessionID string) {
+	a := s.Analyses
 	var limitations []string
 	for i, alert := range alerts {
 		r.Evidence = append(r.Evidence, analysis.Evidence{ID: fmt.Sprintf("alert-%d", i+1), Kind: "alert",
@@ -185,8 +213,11 @@ func (s *Server) runAnalysis(r analysis.Record, alerts []model.Alert, access aut
 	}
 	r.Status = "failed"
 	current, _, status := s.access(sessionID)
-	if status == http.StatusOK && canReadAnalysis(current, r) {
-		plan := s.inspectDeployment(ctx, r.Owner, sessionID, alerts)
+	if status == http.StatusOK && canReadAnalysis(current, *r) {
+		var plan *analysis.Plan
+		if len(r.Investigations) == 0 {
+			plan = s.inspectDeployment(ctx, r.Owner, sessionID, alerts)
+		}
 		if plan != nil {
 			r.Evidence = append(r.Evidence, analysis.Evidence{ID: "deployment-1", Kind: "deployment",
 				Title: "Deployment", Detail: "Разрешённая цель в пилотном namespace проходит предварительные проверки rollout."})
@@ -205,14 +236,6 @@ func (s *Server) runAnalysis(r analysis.Record, alerts []model.Alert, access aut
 		} else if report := incidentFallback(alerts, r.Evidence); report != nil {
 			r.Report, r.Status = report, "ready"
 		}
-	}
-	if r.Status != "ready" {
-		r.Evidence = nil
-	}
-	saveCtx, stop := context.WithTimeout(context.WithoutCancel(a.ctx), 3*time.Second)
-	defer stop()
-	if err := a.store.Complete(saveCtx, r); err != nil {
-		slog.Error("store analysis result", "id", r.ID, "err", err)
 	}
 }
 
@@ -296,6 +319,17 @@ func (s *Server) getAnalysis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "analysis unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if !s.canReadInvestigations(r.Context(), record, auth.SessionID(r.Context())) {
+		http.NotFound(w, r)
+		return
+	}
+	for i := range record.Investigations {
+		record.Investigations[i].Checks = nil
+		if record.Status == "interrupted" && record.Investigations[i].Status == "analyzing" {
+			record.Investigations[i].Status = "interrupted"
+			record.Investigations[i].Reason = "interrupted"
+		}
+	}
 	hash := ""
 	alertState := ""
 	if record.Plan != nil {
@@ -311,15 +345,16 @@ func (s *Server) getAnalysis(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {
-		ID       string              `json:"id"`
-		Status   string              `json:"status"`
-		Report   *analysis.Report    `json:"report,omitempty"`
-		Evidence []analysis.Evidence `json:"evidence,omitempty"`
-		Plan     *analysis.Plan      `json:"plan,omitempty"`
-		PlanHash string              `json:"planHash,omitempty"`
-		Alert    string              `json:"alertState,omitempty"`
-		FixAt    *time.Time          `json:"fixAt,omitempty"`
-	}{record.ID, record.Status, record.Report, record.Evidence, record.Plan, hash, alertState, approvalTime(record)})
+		ID             string                   `json:"id"`
+		Status         string                   `json:"status"`
+		Report         *analysis.Report         `json:"report,omitempty"`
+		Evidence       []analysis.Evidence      `json:"evidence,omitempty"`
+		Plan           *analysis.Plan           `json:"plan,omitempty"`
+		PlanHash       string                   `json:"planHash,omitempty"`
+		Alert          string                   `json:"alertState,omitempty"`
+		FixAt          *time.Time               `json:"fixAt,omitempty"`
+		Investigations []analysis.Investigation `json:"investigations,omitempty"`
+	}{record.ID, record.Status, record.Report, record.Evidence, record.Plan, hash, alertState, approvalTime(record), record.Investigations})
 }
 
 func approvalTime(record analysis.Record) *time.Time {

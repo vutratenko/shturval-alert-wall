@@ -73,6 +73,7 @@ jobs:
       - run: helm lint charts/shturval-alert-wall
       - run: helm template alert-wall charts/shturval-alert-wall > /dev/null
       - run: helm lint charts/shturval-alert-wall -f charts/shturval-alert-wall/values-cluster.yaml -f charts/shturval-alert-wall/tests/analysis-values.yaml
+      - run: helm lint charts/shturval-alert-wall -f charts/shturval-alert-wall/values-cluster.yaml -f charts/shturval-alert-wall/tests/investigation-values.yaml
   planner:
     runs-on: ubuntu-latest
     permissions:

@@ -12,6 +12,19 @@ class ModelGateway(BaseHTTPRequestHandler):
         assert self.path == "/v1/chat/completions"
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert request["model"] == "test"
+        if "tools" in request and request.get("tool_choice") == "none":
+            assert request["messages"][-1]["role"] == "tool"
+            body = json.dumps({"choices": [{"message": {"content": "Подтверждена проверка [step-1]."}}]}).encode()
+            return self.send_json(body)
+        if "tools" in request:
+            if "limit-test" in request["messages"][-1]["content"]:
+                self.send_error(429)
+                return
+            body = json.dumps({"choices": [{"message": {"tool_calls": [{
+                "id": "call-1", "function": {"name": "get_resource",
+                    "arguments": json.dumps({"kind": "HPA", "resource": "worker"})}
+            }]}}]}).encode()
+            return self.send_json(body)
         assert "evidence-1" in request["messages"][-1]["content"]
         report = {"summary": "Test diagnosis", "findings": [], "limitations": []}
         body = json.dumps({
@@ -20,6 +33,9 @@ class ModelGateway(BaseHTTPRequestHandler):
                          "message": {"role": "assistant", "content": json.dumps(report)}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
         }).encode()
+        self.send_json(body)
+
+    def send_json(self, body):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -52,6 +68,17 @@ if __name__ == "__main__":
             response = client.getresponse()
             assert response.status == 200
             assert json.loads(response.read())["summary"] == "Test diagnosis"
+            headers = {"Authorization": "Bearer test-wall-token"}
+            seed = {"namespace": "pilot", "evidence": [{"id": "alert-1"}]}
+            client.request("POST", "/step", json.dumps(seed), headers)
+            first = json.loads(client.getresponse().read())
+            assert first["tool"] == {"name": "get_resource", "kind": "HPA", "resource": "worker"}
+            client.request("POST", "/step", json.dumps({
+                **seed, "final": True, "history": [{**first, "result": "[step-1] replicas: 1"}],
+            }), headers)
+            assert "[step-1]" in json.loads(client.getresponse().read())["text"]
+            client.request("POST", "/step", json.dumps({"namespace": "pilot", "evidence": [{"id": "limit-test"}]}), headers)
+            assert json.loads(client.getresponse().read())["reason"] == "rate_limited"
             client.close()
         finally:
             planner.shutdown()

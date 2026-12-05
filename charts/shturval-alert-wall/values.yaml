@@ -48,6 +48,17 @@ analysis:
   image: ""
   secretName: ""
   storageSize: 1Gi
+  investigation:
+    enabled: false
+    readerEnabled: false
+    cluster: ""
+    namespace: ""
+    secretName: ""
+    identity:
+      users: {}
+      groups: {}
+    apiCIDRs: []
+    apiPorts: [443, 6443]
   modelGateway:
     url: ""
     model: ""

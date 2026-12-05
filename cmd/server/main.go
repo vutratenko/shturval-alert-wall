@@ -28,7 +28,9 @@ import (
 	"github.com/vutratenko/shturval-alert-wall/internal/model"
 	"github.com/vutratenko/shturval-alert-wall/internal/push"
 	"github.com/vutratenko/shturval-alert-wall/internal/source"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	authclient "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,6 +40,13 @@ import (
 var content embed.FS
 
 func main() {
+	if os.Getenv("RUN_MODE") == "reader" {
+		if err := runReader(); err != nil {
+			slog.Error("reader", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Getenv("RUN_MODE") == "executor" {
 		if err := runExecutor(); err != nil {
 			slog.Error("executor", "err", err)
@@ -98,6 +107,10 @@ func main() {
 		}
 		defer store.Close()
 		api.Analyses = httpapi.NewAnalyses(ctx, store, analysis.Planner{URL: plannerURL, Token: token})
+		if err := configureInvestigation(api.Analyses); err != nil {
+			slog.Error("investigation config", "err", err)
+			os.Exit(1)
+		}
 	}
 	if os.Getenv("REMEDIATION_ENABLED") == "true" {
 		fix := &analysis.ExecutorClient{
@@ -208,7 +221,53 @@ func runExecutor() error {
 	if executor.Token == "" || executor.Scope.Cluster == "" || executor.Scope.Namespace == "" || len(executor.Names) == 0 {
 		return fmt.Errorf("invalid executor configuration")
 	}
-	srv := &http.Server{Addr: ":8080", Handler: executor.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	return runInternalHTTP(executor.Handler())
+}
+
+func configureInvestigation(a *httpapi.Analyses) error {
+	a.InvestigationEnabled = os.Getenv("INVESTIGATION_ENABLED") == "true"
+	address, token := os.Getenv("INVESTIGATION_READER_URL"), os.Getenv("INVESTIGATION_READER_TOKEN")
+	if address == "" && !a.InvestigationEnabled {
+		return nil
+	}
+	a.ReaderCluster = os.Getenv("INVESTIGATION_CLUSTER")
+	a.ReaderNamespace = os.Getenv("INVESTIGATION_NAMESPACE")
+	if address == "" || token == "" || a.ReaderCluster == "" || a.ReaderNamespace == "" {
+		return fmt.Errorf("reader URL, token, cluster and namespace are required")
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("INVESTIGATION_USERS")), &a.ReaderUsers); err != nil || len(a.ReaderUsers) == 0 {
+		return fmt.Errorf("verified investigation users are required")
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("INVESTIGATION_GROUPS")), &a.ReaderGroups); err != nil {
+		return fmt.Errorf("invalid investigation groups")
+	}
+	a.Reader = &analysis.ReaderClient{URL: address, Token: token}
+	return nil
+}
+
+func runReader() error {
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return err
+	}
+	kube, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	authorizer, err := authclient.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	reader := analysis.Reader{Kube: kube, Auth: authorizer, Token: os.Getenv("INVESTIGATION_READER_TOKEN"),
+		Namespace: os.Getenv("INVESTIGATION_NAMESPACE")}
+	if reader.Token == "" || reader.Namespace == "" {
+		return fmt.Errorf("reader token and namespace are required")
+	}
+	return runInternalHTTP(reader.Handler())
+}
+
+func runInternalHTTP(handler http.Handler) error {
+	srv := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -217,7 +276,7 @@ func runExecutor() error {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	err = srv.ListenAndServe()
+	err := srv.ListenAndServe()
 	if err == http.ErrServerClosed {
 		return nil
 	}

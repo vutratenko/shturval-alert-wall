@@ -34,12 +34,14 @@ analysis:
     ciliumKubeAPIServer: true
     apiPorts: [443, 6443]
   modelGateway:
-    url: https://openrouter.ai/api/v1
-    model: openai/baidu/ernie-5.5-flash-preview:free
-    tokenSecretName: openai-tokens
-    tokenSecretKey: openrouter
-    fqdn: openrouter.ai
-    port: 443
+    url: http://shturval-alert-wall-model-proxy:8080/v1
+    model: openai/shturval-alert-wall-ernie-free
+    tokenSecretName: shturval-alert-wall-model-proxy
+    tokenSecretKey: bearer-token
+    namespace: shturval-alert-wall
+    podSelector:
+      app.kubernetes.io/name: shturval-alert-wall-model-proxy
+    port: 8080
     additionalDNSPodSelector:
       k8s:app.kubernetes.io/instance: shturval-caching-dns
       k8s:app.kubernetes.io/name: shturval-caching-dns

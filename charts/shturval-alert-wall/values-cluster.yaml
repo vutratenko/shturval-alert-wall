@@ -43,3 +43,6 @@ analysis:
     additionalDNSPodSelector:
       k8s:app.kubernetes.io/instance: shturval-caching-dns
       k8s:app.kubernetes.io/name: shturval-caching-dns
+  modelProxy:
+    enabled: true
+    secretName: shturval-alert-wall-model-proxy

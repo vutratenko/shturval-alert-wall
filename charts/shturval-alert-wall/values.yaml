@@ -66,6 +66,10 @@ analysis:
     namespace: ""
     podSelector: {}
     port: 8080
+  modelProxy:
+    enabled: false
+    image: python:3.13-alpine
+    secretName: ""
 remediation:
   enabled: false
   cluster: ""

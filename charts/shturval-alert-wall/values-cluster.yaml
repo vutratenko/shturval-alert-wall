@@ -26,6 +26,13 @@ analysis:
   enabled: true
   image: ghcr.io/vutratenko/shturval-alert-wall@sha256:7eb8a32330fe7f534a8f25011710ea42ad0ab1adf961d3dfbb852e01c7b8fcdf
   secretName: shturval-alert-wall-analysis
+  investigation:
+    enabled: false
+    readerEnabled: true
+    cluster: sion2k-cluster
+    secretName: shturval-alert-wall-reader
+    apiCIDRs: [10.96.0.1/32, 192.168.88.39/32]
+    apiPorts: [443, 6443]
   modelGateway:
     url: https://openrouter.ai/api/v1
     model: openai/baidu/ernie-5.5-flash-preview:free

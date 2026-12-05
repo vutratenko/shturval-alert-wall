@@ -21,7 +21,8 @@ class ProxyTests(unittest.TestCase):
 
         class FakeMLflow(BaseHTTPRequestHandler):
             def do_POST(self):
-                requests.append((self.headers["Authorization"], self.path))
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.headers["Authorization"], self.path, payload["max_tokens"]))
                 self.send_response(429)
                 self.send_header("Retry-After", "3")
                 self.end_headers()
@@ -37,12 +38,14 @@ class ProxyTests(unittest.TestCase):
             for listener in (upstream, server):
                 threading.Thread(target=listener.serve_forever, daemon=True).start()
                 self.addCleanup(listener.shutdown)
-            for token, model, expected in (
-                ("bad", proxy.MODEL, 401), ("wall", "other", 400), ("wall", proxy.MODEL, 429)
+            for token, model, options, expected in (
+                ("bad", proxy.MODEL, {}, 401), ("wall", "other", {}, 400),
+                ("wall", proxy.MODEL, {"max_tokens": 900}, 429),
+                ("wall", proxy.MODEL, {"max_tokens": 1400, "response_format": {"type": "json_object"}}, 429),
             ):
                 conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
                 try:
-                    conn.request("POST", "/v1/chat/completions", json.dumps({"model": model}),
+                    conn.request("POST", "/v1/chat/completions", json.dumps({"model": model, **options}),
                                  {"Authorization": f"Bearer {token}"})
                     response = conn.getresponse()
                     self.assertEqual(response.status, expected)
@@ -51,4 +54,7 @@ class ProxyTests(unittest.TestCase):
                     response.read()
                 finally:
                     conn.close()
-            self.assertEqual(requests, [("Basic scoped", "/gateway/mlflow/v1/chat/completions")])
+            self.assertEqual(requests, [
+                ("Basic scoped", "/gateway/mlflow/v1/chat/completions", 900),
+                ("Basic scoped", "/gateway/mlflow/v1/chat/completions", 2400),
+            ])

@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODEL = "shturval-alert-wall-ernie-free"
 UPSTREAM = "http://mlflow.mlflow.svc:5000/gateway/mlflow/v1/chat/completions"
 MAX_BYTES = 256 * 1024
+MIN_JSON_TOKENS = 2400
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -55,6 +56,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict) or payload.get("model") != MODEL or payload.get("stream"):
                 self.reply(400)
                 return
+            response_format = payload.get("response_format")
+            max_tokens = payload.get("max_tokens")
+            if (isinstance(response_format, dict) and response_format.get("type") == "json_object"
+                    and type(max_tokens) is int and 0 < max_tokens < MIN_JSON_TOKENS):
+                # Reasoning tokens count against the budget for the final JSON.
+                payload["max_tokens"] = MIN_JSON_TOKENS
+                body = json.dumps(payload).encode()
         except (ValueError, UnicodeError):
             self.reply(400)
             return

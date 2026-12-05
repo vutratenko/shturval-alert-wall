@@ -31,7 +31,7 @@ analysis:
     readerEnabled: true
     cluster: sion2k-cluster
     secretName: shturval-alert-wall-reader
-    apiCIDRs: [10.96.0.1/32, 192.168.88.39/32]
+    ciliumKubeAPIServer: true
     apiPorts: [443, 6443]
   modelGateway:
     url: https://openrouter.ai/api/v1

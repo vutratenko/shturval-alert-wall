@@ -53,6 +53,7 @@ analysis:
     readerEnabled: false
     cluster: ""
     secretName: ""
+    ciliumKubeAPIServer: false
     apiCIDRs: []
     apiPorts: [443, 6443]
   modelGateway:

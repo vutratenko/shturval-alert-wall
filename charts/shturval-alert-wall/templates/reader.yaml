@@ -11,8 +11,8 @@
 {{- $ns := include "alertwall.namespace" . }}
 {{- $_ := required "analysis.investigation.cluster is required" $cfg.cluster }}
 {{- $secret := required "analysis.investigation.secretName is required" $cfg.secretName }}
-{{- if or (empty $cfg.apiCIDRs) (empty $cfg.apiPorts) }}
-{{- fail "investigation reader requires apiCIDRs and apiPorts" }}
+{{- if or (empty $cfg.apiPorts) (and (not $cfg.ciliumKubeAPIServer) (empty $cfg.apiCIDRs)) }}
+{{- fail "investigation reader requires apiPorts and either ciliumKubeAPIServer or apiCIDRs" }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
@@ -166,6 +166,27 @@ spec:
               app.kubernetes.io/name: {{ $wall }}
       ports:
         - { protocol: TCP, port: 8080 }
+  {{- if $cfg.ciliumKubeAPIServer }}
+  egress: []
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-apiserver
+  namespace: {{ $ns }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports:
+            {{- range $cfg.apiPorts }}
+            - port: {{ . | toString | quote }}
+              protocol: TCP
+            {{- end }}
+  {{- else }}
   egress:
     - to:
         {{- range $cfg.apiCIDRs }}
@@ -176,4 +197,5 @@ spec:
         {{- range $cfg.apiPorts }}
         - { protocol: TCP, port: {{ int . }} }
         {{- end }}
+  {{- end }}
 {{- end }}
